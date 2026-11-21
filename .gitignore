@@ -1,0 +1,22 @@
+# build artifacts
+/target
+/result
+/result-*
+
+# local data / sqlite
+*.db
+*.db-shm
+*.db-wal
+
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.direnv/
+.envrc
+
+# spike: keep scripts/docs/evidence, exclude heavyweight local artifacts
+/spike/.venv/
+/spike/models/
+/spike/out/*.log
+/spike/out/*.pid

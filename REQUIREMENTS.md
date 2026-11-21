@@ -1,0 +1,605 @@
+# paperlit — 需求书
+
+- **状态**：draft v0.6（M2 spike 完成；模型路线已定）
+- **日期**：2026-11-21
+- **工作目录**：`~/paperlit`
+- **目标产物**：Rust 主程序 `paperlit` + vendored MarkItDown 文档转换 + 预构建 ONNX fp16 语义模型；Nix 从源码构建，构建期下载并校验模型。
+- **本文档范围**：需求与已确定的技术决定。实现从 M1 开始。
+
+> Spike 证据与复现命令见 `spike/SPIKE.md`。
+
+---
+
+## 1. 背景
+
+当前本地文献状态：
+
+- `~/papers` 有 25 个 PDF、17 个 md；部分 PDF 没有对应文本，部分 md 与 PDF 文件名对不上。
+- `orx` 的核心是实验管理；`orx discover` 是远端检索；`orx-paper-library` 只是把远端报告缓存成一个扁平 `index.md`。
+- Khoj 需要 Docker + PostgreSQL/pgvector + 模型，且当前 embedding 模型加载失败。
+- 精确查询没有权威目录：文件名、别名、DOI 之间没有稳定映射。
+- 语义查询没有可控、离线、来源清晰的本地索引。
+- 需要明确区分“精选的本地文献”和“远端检索结果”。
+
+## 2. 范围
+
+### 2.1 对外能力
+
+1. **精确搜索**：标题/作者/别名/DOI/arXiv/文件名，本地、确定性。
+2. **语义查询**：按意思搜索本地全文/笔记，支持中文 query 命中英文文献。
+3. **远端搜索**：由 `orx` 执行；`paperlit` 只负责调用、解析、标记来源。
+4. **agent skill**：把“本地优先、远端标注、禁止自动 promote”写成契约。
+
+### 2.2 支撑能力
+
+- 资产目录：`work_id`、files、authors、aliases、chunks、events。
+- ingest：PDF/md/笔记/图表入库、哈希、去重、元数据。
+- 文档转换：vendored MarkItDown（PDF/Office/HTML 等）→ Markdown。
+- 语义模型：预构建 ONNX fp16 `multilingual-e5-small`，ONNX Runtime 推理。
+- 来源与状态：`curated` / `remote-cache` / `origin` / `promote`。
+- 维护：`doctor`、`stats`、`reindex`。
+- Nix：从源码构建程序；构建期下载并校验模型。
+
+### 2.3 非目标
+
+- 不实现远端检索本身（orx 的职责）。
+- 不是 PDF 阅读器/编辑器、Zotero 替代品、聊天应用。
+- 不做云同步、多用户、权限系统。
+- 不自动把远端结果入库；promote 必须显式。
+- v1 不做 Web UI；CLI 优先。
+- **v1 不做 OCR**；扫描版 PDF 标 `low_quality`。
+- v1 不要求 ANN/向量数据库；小规模暴力检索即可。
+- 不把模型编译进二进制。
+- **Nix 不以预编译二进制形式打包程序**；从源码构建。
+- **不使用第三方 GGUF**；不使用 llama.cpp；不做构建期模型转换。
+- **模型使用预构建 ONNX fp16**，构建期下载并校验 SHA-256。
+
+## 3. 目标
+
+- **G1 精确查询**：本地确定性查找，带 `match_reason`。
+- **G2 本地语义查询**：跨语言（中→英）语义检索，离线可用。
+- **G3 资产级管理**：每篇论文一个稳定 `work_id`；PDF、文本、笔记、图表、远端报告都是附件。
+- **G4 来源可见**：本地索引只含 curated；远端结果单独返回并强制 `[REMOTE]`。
+- **G5 Nix 构建简单可复现**：从源码构建 Rust；构建期下载 ONNX 模型与 tokenizer 并校验；无 torch/transformers。
+- **G6 共享目录可覆盖**：`PAPERLIT_MODEL_DIR`/`--model-dir` 可指向共享模型目录。
+- **G7 agent 契约**：通过 skill 把 local-first 与 provenance 变成硬规则。
+
+## 4. 术语
+
+| 术语 | 含义 |
+|---|---|
+| **work** | 一篇论文的权威身份，拥有稳定 `work_id` |
+| **file** | work 的附件：PDF、派生文本、笔记、图表、远端报告 |
+| **asset** | 一个 work 及其全部 files/metadata/状态 |
+| **chunk** | 语义检索的文本片段，带 work/file/页/偏移 |
+| **curated** | 用户精选、进入本地检索的资产 |
+| **remote-cache** | 从远端抓取但尚未 curated 的资产 |
+| **origin** | 资产最初来源：`local` 或 `remote:<source>:<id>`，不可改写 |
+| **model dir** | `model.onnx`、`tokenizer.json`、manifest、license 所在目录 |
+| **coverage** | 语义索引覆盖的 work 数 / 总 work 数 |
+
+## 5. 用户与场景
+
+**用户**：本地有论文 PDF、markdown 笔记、研究记录的研究者；通过终端和 coding agent 使用。
+
+1. “找 Seyb 2024 那篇。” → 精确查询。
+2. “哪篇讲了 one-point scale independence？” → 语义查询。
+3. “用中文问 fractional Gaussian fields。” → 跨语言语义查询。
+4. “这个结果是本地精选还是远端搜的？” → 来源标记。
+5. “把这篇远端论文收进本地库。” → 显式 promote。
+6. “这篇 PDF 有没有全文？” → `doctor`/`stats` 显示 `text_status`。
+7. “agent 回答文献问题前，先查本地。” → skill 强制 local-first。
+
+## 6. 功能需求
+
+### FR-CAT：资产目录
+
+- **FR-CAT-1** 从目录 ingest PDF、md、笔记、图表；生成 works/files/authors/aliases。
+- **FR-CAT-2** 计算 SHA-256；重复文件不重复入库；报告重复。
+- **FR-CAT-3** 元数据来源：文件名约定、markdown 头部、PDF metadata、DOI/arXiv 正则；缺失时允许手工 `link`。
+- **FR-CAT-4** `work_id` 稳定、可读、创建后不可变。
+- **FR-CAT-5** ingest 默认不改动、不移动、不删除原文件；`--dry-run` 无副作用。
+- **FR-CAT-6** 支持多版本/补充材料挂同一个 work。
+- **FR-CAT-7** 支持 `aliases`：简称、中文名、旧文件名、标题变体。
+
+### FR-EXACT：精确查询
+
+- **FR-EXACT-1** 按 DOI/arXiv 精确匹配。
+- **FR-EXACT-2** 按别名/文件名精确匹配。
+- **FR-EXACT-3** 按标题/作者多词 AND 匹配（FTS5 或等价）。
+- **FR-EXACT-4** 模糊兜底（trigram/编辑距离），返回 `match_reason`。
+- **FR-EXACT-5** 默认只查 `curated`；`--all` 才包含 `remote-cache`/`stub`。
+- **FR-EXACT-6** `get <work_id>` 返回 pdf/md/note 的本地路径。
+
+### FR-SEM：语义查询
+
+- **FR-SEM-1** 对 curated 且 `text_status=available` 的文本切 chunk、生成向量、建本地索引。
+- **FR-SEM-2** 查询时只嵌入 query；余弦相似度 top-k；不调用网络。
+- **FR-SEM-3** 结果映射回 `work_id`/`file_id`/页码/字符偏移，并返回 snippet。
+- **FR-SEM-4** 支持中文 query 命中英文文档（跨语言）。
+- **FR-SEM-5** 返回 coverage 头。
+- **FR-SEM-6** 索引不可用时明确报错或退回 lexical。
+- **FR-SEM-7** 同一 work 的多 chunk 结果去重/聚合。
+- **FR-SEM-8** 使用 `multilingual-e5-small`：`passage: `/`query: ` 前缀，mean pooling，L2 normalize，384 维，最大 512 tokens。
+- **FR-SEM-9** 推理使用 **ONNX Runtime**；模型为预构建 ONNX fp16；不使用 llama.cpp，不使用 GGUF。
+- **FR-SEM-10** 模型输出必须与 ONNX fp32 参考一致；spike 已达标（cosine = 1.0，排名完全相同）。
+- **FR-SEM-11** Rust 侧优先用 `ort` crate + `tokenizers` crate；若 Nix 链接问题无法解决，退回受控 Python helper。
+
+### FR-PDF：文档转换（vendored MarkItDown）
+
+- **FR-PDF-1** 使用 vendored MarkItDown v0.1.4 做文档 → Markdown；支持 PDF、Office、HTML 等。
+- **FR-PDF-2** PDF converter 已本地 patch：逐页提取，输出 `## Page N` 标记。
+- **FR-PDF-3** 输出 Markdown 到数据目录；`--write-md` 可显式写入语料目录。
+- **FR-PDF-4** 记录 `text_status`：`available | missing | low_quality`。
+- **FR-PDF-5** chunk 继承页码锚点，支持“这句话来自第几页”。
+- **FR-PDF-6** 扫描版标记 `low_quality`；v1 不做 OCR。
+- **FR-PDF-7** 提取失败不得破坏原 PDF 或已有 md。
+- **FR-PDF-8** PDF 依赖 `pdfminer.six`；helper 由 Nix 打包，不联网。
+- **FR-PDF-9** 不引入 `pymupdf4llm` 作为运行时依赖。
+
+### FR-NOTE：笔记
+
+- **FR-NOTE-1** `notes/<work_id>.md` 作为论文笔记；frontmatter 可带 `work_id`、`tags`。
+- **FR-NOTE-2** `notes/inbox/` 放未整理笔记；没有 `work_id` 也可被语义索引。
+- **FR-NOTE-3** 笔记是 work 的 0..N 附件，不强制每篇论文都有笔记。
+- **FR-NOTE-4** 笔记与全文使用同一套 chunk/索引机制。
+
+### FR-PROV：来源与资产状态
+
+- **FR-PROV-1** 状态机：`stub → curated`；`stub → remote-cache → curated`；`curated/remote-cache → archived`。
+- **FR-PROV-2** `origin` 不可改写；promote 后仍保留 `remote:<source>:<id>`。
+- **FR-PROV-3** 本地语义索引只包含 `curated` 且文本可用的资产；远端结果不进本地索引。
+- **FR-PROV-4** 所有查询结果必须带 `source` 与 `status`。
+- **FR-PROV-5** 输出格式：
+  - `[LOCAL·curated]`
+  - `[LOCAL·promoted]`
+  - `[LOCAL·note]`
+  - `[REMOTE·<source>]`
+- **FR-PROV-6** `promote`/`curate` 写 `events` 审计。
+- **FR-PROV-7** 禁止自动 promote。
+
+### FR-REMOTE：远端检索（由 orx 执行）
+
+- **FR-REMOTE-1** 包装 `orx discover` / `orx paper`，解析 JSON/文本结果。
+- **FR-REMOTE-2** 远端结果默认只读，不写 catalog；`promote` 时才落盘到 `remote/`。
+- **FR-REMOTE-3** 远端命令是唯一允许联网的路径；本地 `find/search/get` 必须离线可用。
+- **FR-REMOTE-4** 远端结果必须保留 `source`、`id`、标题、时间等元数据。
+- **FR-REMOTE-5** 网络失败要区分“无结果”和“请求失败”。
+- **FR-REMOTE-6** `paperlit` 不实现远端检索算法。
+
+### FR-MODEL：模型分发与管理
+
+- **FR-MODEL-1** 模型不内嵌；以独立目录分发，包含：
+  - `model.onnx`
+  - `tokenizer.json`
+  - `model.json`（manifest）
+  - `LICENSE`
+- **FR-MODEL-2** 模型固定为 `multilingual-e5-small` 的预构建 ONNX fp16，384 维，最大 512 tokens。
+- **FR-MODEL-3** 模型目录解析顺序：
+  1. `--model-dir`
+  2. `PAPERLIT_MODEL_DIR`
+  3. Nix wrapper 注入的 store 路径
+  4. `~/shared/paperlit/models/<model_id>/<version>/`
+  5. 报错，并提示修复方式。
+- **FR-MODEL-4** Nix 模式：构建期下载 `model.onnx` 与 `tokenizer.json`，校验 SHA-256；模型进入 store。
+- **FR-MODEL-5** 开发模式：`paperlit model fetch` 可下载到 `--dest` 或默认共享目录；校验、加锁、原子写。
+- **FR-MODEL-6** `model-info` 输出：目录、model_id、dim、SHA-256、license、是否只读、来源（store/shared）。
+- **FR-MODEL-7** 模型变更必须触发 reindex；索引记录 model hash/dim/chunk_config。
+- **FR-MODEL-8** `doctor` 检测模型缺失、哈希不符、索引与模型不匹配。
+- **FR-MODEL-9** 模型缺失时给出明确修复命令，不得静默降级。
+- **FR-MODEL-10** 不把模型放进 git。
+- **FR-MODEL-11** 禁止 llama.cpp/GGUF；禁止构建期模型转换。
+- **FR-MODEL-12** 固定模型来源：`Xenova/multilingual-e5-small` 的 `onnx/model_fp16.onnx` + `tokenizer.json`。
+
+### FR-CLI：命令行与机器接口
+
+```text
+paperlit init
+paperlit ingest [PATH] [--dry-run] [--json]
+paperlit find <query> [--all] [--limit N] [--json]
+paperlit get <work_id> [--pdf|--md|--note] [--json]
+paperlit search <query> [--limit N] [--json]
+paperlit remote <query|id> [--json]
+paperlit promote <remote-id> [--curate] [--json]
+paperlit curate <work_id>
+paperlit doctor [--json]
+paperlit stats [--json]
+paperlit reindex [--semantic|--exact] [--json]
+paperlit link <work_id> --doi/--arxiv/--alias/--file ...
+paperlit model fetch [--dest <dir>] [--json]
+paperlit model-info [--json]
+paperlit version
+```
+
+- **FR-CLI-1** 所有命令支持 `--json`。
+- **FR-CLI-2** 退出码：`0` 成功；`1` 通用；`2` 用法；`3` 未找到；`4` 索引/模型不可用；`5` 远端/网络。
+- **FR-CLI-3** 结果 JSON 至少含 `work_id`、`title`、`source`、`status`、`origin`、`paths`、`score`、`match_reason`、`snippet`、`coverage`。
+- **FR-CLI-4** 默认人类可读；`--json` 用于程序。
+- **FR-CLI-5** 命令名 `paperlit`；可选别名 `lit`。
+
+### FR-SKILL：agent 集成
+
+- **FR-SKILL-1** 提供 `paperlit` skill（不以 `orx-` 开头）。
+- **FR-SKILL-2** 先 `find`/`search`；本地未命中才 `remote`；远端必须 `[REMOTE]`。
+- **FR-SKILL-3** 不直接调用 `orx discover`；统一走 `paperlit remote`。
+- **FR-SKILL-4** 不自动 promote。
+- **FR-SKILL-5** 可通过 `orx skills add` 注册；pi 侧可安装同名 skill/extension。
+- **FR-SKILL-6** 项目级 `AGENTS.md`/custom instructions 可加“本地优先”硬规则。
+- **FR-SKILL-7** skill 是契约，不是搜索引擎。
+
+### FR-MAINT：维护
+
+- **FR-MAINT-1** `doctor` 检查缺失文本、孤儿文件、重复哈希、别名冲突、索引版本、模型哈希。
+- **FR-MAINT-2** `stats` 输出 coverage、works/files 数、`text_status` 分布、索引大小、模型信息。
+- **FR-MAINT-3** `reindex` 可只重建 exact 或 semantic。
+- **FR-MAINT-4** schema/index 版本化；升级可回退或重建。
+- **FR-MAINT-5** 写操作原子化。
+
+## 7. 非功能需求
+
+- **NFR-1 构建形态**：Rust 主程序从源码构建；文档转换由 Nix 打包的 vendored MarkItDown 提供；模型为外部 ONNX 资产。不依赖 Docker/PostgreSQL/外部模型服务。
+- **NFR-2 模型**：预构建 ONNX fp16；构建期下载并校验；运行时不下载。
+- **NFR-3 离线**：本地 `find/search/get` 在断网时完整可用。
+- **NFR-4 平台**：Linux x86_64（NixOS/WSL）优先；macOS 可选。
+- **NFR-5 性能**：
+  - exact p95 < 50 ms（5k works）；
+  - semantic p95 < 300 ms（5k chunks，CPU）；
+  - 冷启动 < 500 ms（模型可懒加载）；
+  - ingest 25 PDF + 17 md < 5 min。
+- **NFR-6 体积**：Rust 二进制 ≤ 30 MB；ONNX fp16 模型 ≈ 225 MB；tokenizer ≈ 17 MB；Nix closure 另计并记录。
+- **NFR-7 内存**：查询峰值 < 1 GB；ingest 峰值 < 2 GB。
+- **NFR-8 隐私**：无 telemetry；默认不发网络请求；不读取无关目录。
+- **NFR-9 完整性**：ingest 只读原文件；不移动/删除；写操作原子化。
+- **NFR-10 可复现**：`Cargo.lock`、ONNX Runtime 版本、模型 SHA-256、tokenizer SHA-256、MarkItDown 版本、schema 版本全部固定。
+- **NFR-11 许可**：模型 MIT、MarkItDown MIT、ONNX Runtime MIT、crate 许可兼容；附 attribution。
+- **NFR-12 可测试**：单元 + 集成 + 固定查询集；必须有断网测试。
+- **NFR-13 Nix**：`flake.nix` 提供 `devShell` 与 package；从源码构建；构建期下载模型；`nix build` 可复现。
+- **NFR-14 兼容**：SQLite 可迁移；索引可删重建；索引格式不是长期 API。
+- **NFR-15 共享目录**：支持只读/可写；并发 fetch 加锁；路径可配置。
+- **NFR-16 构建时间**：无模型转换；首次构建主要是 Rust + ONNX Runtime，明显短于 GGUF 方案。
+
+## 8. 语义模型与推理
+
+### 8.1 决定
+
+- 模型：`Xenova/multilingual-e5-small` 的预构建 **ONNX fp16**。
+- 推理：**ONNX Runtime**。
+- 模型不内嵌；Nix 构建期下载并校验。
+- 共享目录仅作覆盖/开发。
+- **不使用 llama.cpp、GGUF、torch、transformers。**
+
+### 8.2 模型 manifest
+
+```json
+{
+  "model_id": "multilingual-e5-small",
+  "version": "2026-11-21",
+  "dim": 384,
+  "max_tokens": 512,
+  "pooling": "mean",
+  "normalize": true,
+  "query_prefix": "query: ",
+  "passage_prefix": "passage: ",
+  "license": "MIT",
+  "source": "Xenova/multilingual-e5-small",
+  "hf_revision": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+  "files": [
+    {
+      "name": "model.onnx",
+      "sha256": "0e0fe349c99ea21c6f3aa273af21f7fb753c1e1174ef1647032029c2be3251c3"
+    },
+    {
+      "name": "tokenizer.json",
+      "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+    }
+  ]
+}
+```
+
+### 8.3 Spike 结果
+
+| 模型 | 大小 | top-1 | top-3 | MRR | 与 fp32 cosine |
+|---|---:|---:|---:|---:|---:|
+| ONNX fp32 参考 | 449 MB | 0.500 | 0.917 | 0.715 | — |
+| **ONNX fp16（选定）** | **225 MB** | **0.500** | **0.917** | **0.715** | **1.0000** |
+| ONNX quantized | 113 MB | 0.417 | 0.917 | 0.646 | 0.9963 |
+
+fp16 与 fp32 的逐条排名完全相同。量化版有明显下降，因此不选。
+
+### 8.4 为什么放弃 llama.cpp/GGUF
+
+- 第三方 GGUF 全部不可用：
+  - `cstr`：缺 `bert.attention.causal`；补 key 后 tensor 形状不兼容。
+  - `keisuke-miyako`：tokenizer 为 `bert-bpe`，top-1 仅 0.167。
+  - `milimyname`：加载后 ggml abort。
+- 自转 GGUF 虽与 fp32 一致，但需要 torch/transformers、构建期转换、pin 更多版本；收益只是把 225MB 换成 127MB。
+- 预构建 ONNX fp16 已经与 fp32 完全一致，且不需要转换。
+
+### 8.5 ONNX 推理契约
+
+- 输入：`input_ids`、`attention_mask`、`token_type_ids`（int64）。
+- 输出：`last_hidden_state`（`[batch, seq, 384]`）。
+- 池化：masked mean pooling。
+- 归一化：L2。
+- 相似度：余弦。
+- 前缀：query/passage 分别加 `query: ` / `passage: `。
+
+### 8.6 切块与索引
+
+- chunk 约 400 tokens，重叠 64，最大 500。
+- 保留 `work_id`、`file_id`、`ordinal`、`page`、`char_start/char_end`。
+- 向量 L2 normalize；余弦相似度。
+- 存储：SQLite BLOB（float32 或 int8 + scale）。
+- 检索：暴力全量余弦；v1 不引入 ANN/向量数据库。
+- 同一 work 多 chunk 去重聚合。
+- 索引记录 model_id/model_sha256/dim/chunk_config/schema_version。
+
+## 9. 数据模型（概念）
+
+```text
+works(
+  work_id, kind, title, title_norm, year, venue,
+  doi, arxiv_id, openalex_id, abstract,
+  status, origin, created_at, updated_at, curated_at
+)
+
+authors(work_id, position, name, name_norm)
+
+aliases(work_id, alias, alias_norm, kind)
+
+files(
+  file_id, work_id, role, path, sha256, bytes, pages,
+  text_status, text_quality, version, added_at
+)
+
+chunks(
+  chunk_id, file_id, work_id, ordinal, page,
+  char_start, char_end, text, vector, dim, model_id
+)
+
+tags(work_id, tag)
+events(id, ts, action, work_id, detail_json)
+```
+
+不变式：
+
+- `work_id` 创建后不可变。
+- `doi`/`arxiv_id` 非空时唯一。
+- `curated` 至少有一个 pdf 或 md。
+- 语义索引只含 `status=curated AND text_status=available`。
+- `origin` 不可改写；promote 只改 `status`。
+- 删除为 `archived`，不物理删除。
+
+## 10. 目录与数据位置
+
+```text
+~/paperlit/
+  REQUIREMENTS.md
+  vendor/markitdown/           # vendored MarkItDown v0.1.4
+  spike/                       # M2 证据与脚本
+
+~/papers/                      # 语料根，默认只读
+  pdf/
+  md/
+  notes/
+  inbox/
+
+~/shared/paperlit/models/      # 开发/覆盖用模型目录
+  <model_id>/<version>/
+    model.onnx
+    tokenizer.json
+    model.json
+    LICENSE
+
+$XDG_DATA_HOME/paperlit/       # 运行数据
+  catalog.db
+  index.db
+  remote/<source>/<id>.md
+  cache/
+  logs/
+```
+
+- 语料根 `PAPERLIT_ROOT`；数据目录 `PAPERLIT_DATA`；模型目录 `PAPERLIT_MODEL_DIR`。
+- v1 默认不往语料目录写派生文件；`--write-md` 才写。
+- catalog 不放进 `~/papers` 的 git 仓库。
+
+## 11. 来源契约
+
+### 11.1 输出
+
+```text
+[LOCAL·curated]   guo2019fgf  Fractional Gaussian Fields...  (md/guo19-...md)
+[LOCAL·promoted]  seyb24     From microfacets...             (origin=remote:openalex:10.1145/...)
+[LOCAL·note]      —          FGF reading notes              (notes/guo2019fgf.md)
+[REMOTE·alphaXiv] 2604.13191 ...                             (未入库)
+```
+
+### 11.2 规则
+
+1. 本地语义索引只含 curated；远端结果不进入。
+2. `find/search` 默认只返回 curated；`--all` 才显示 remote-cache/stub。
+3. `remote` 结果必须带 `[REMOTE]`，默认不写 catalog。
+4. `promote` 是唯一入库通道；`origin` 保留；写 `events`。
+5. 任何回答不得把远端结果说成本地精选。
+
+### 11.3 Promote
+
+```text
+paperlit remote "<query>"             # 只读；[REMOTE]
+paperlit promote <remote-id>          # status=remote-cache
+paperlit promote <remote-id> --curate # status=curated（显式）
+paperlit curate <work_id>             # remote-cache -> curated
+```
+
+## 12. 构建、Nix 与模型
+
+### 12.1 一般约束
+
+- Rust stable；`rust-toolchain.toml`；`Cargo.lock`。
+- Nix 不从网络拉取预编译 `paperlit`；从源码构建。
+- `flake.nix` 输出：
+  - `packages.<system>.paperlit`
+  - `packages.<system>.default`
+  - `devShells.<system>.default`
+  - `overlays.default`
+  - `checks.<system>.paperlit`
+- `buildRustPackage` + `cargoLock` + `vendorHash`。
+- 文档转换：vendored `vendor/markitdown` + `pdfminer.six`。
+- 模型：构建期 `fetchurl` 下载 ONNX + tokenizer，校验 SHA-256，安装到 store。
+- 推理：Nix 提供 `onnxruntime`；Rust `ort` crate 使用 `load-dynamic`/`ORT_DYLIB_PATH`，或退回 Python helper。
+- wrapper 注入 `PAPERLIT_MODEL_DIR`、`PAPERLIT_PDF2MD`、`ORT_DYLIB_PATH`；不硬编码用户 home。
+
+### 12.2 构建期模型下载
+
+```text
+fetchurl model_fp16.onnx   → $out/share/paperlit/models/multilingual-e5-small/<version>/model.onnx
+fetchurl tokenizer.json    → $out/share/paperlit/models/multilingual-e5-small/<version>/tokenizer.json
+sha256 校验
+```
+
+- 固定 `Xenova/multilingual-e5-small` 的 revision、文件名、SHA-256。
+- 不运行转换；不引入 torch/transformers。
+- 模型 license/attribution 随 `LICENSE` 安装。
+- 下载失败或 hash 不符即 build fail。
+
+### 12.3 文档转换 helper
+
+- vendored MarkItDown v0.1.4（MIT）。
+- 本地 patch：`PdfConverter` 输出 `## Page N`。
+- 依赖：`pdfminer.six`、`magika`、`markdownify` 等；由 Nix 打包。
+- Rust 主程序通过 `PAPERLIT_PDF2MD` 调用 helper；helper 不联网。
+- 不引入 `pymupdf4llm`。
+
+### 12.4 ONNX Runtime 集成
+
+- 首选：Rust `ort` crate + `tokenizers` crate。
+- `ort` 使用 `load-dynamic`，运行时从 `ORT_DYLIB_PATH` 加载 Nix 的 `libonnxruntime.so`。
+- 若链接/打包不可行：退回受控 Python helper，使用 `onnxruntime` + `tokenizers`。
+- 模型只加载一次；查询复用 session。
+- 失败时明确报错，不静默降级。
+
+### 12.5 体积
+
+- Rust 二进制 ≤ 30 MB stripped。
+- ONNX fp16 模型 ≈ 225 MB；tokenizer ≈ 17 MB。
+- Nix closure 另计；`stats` 显示模型/索引占用。
+- `model-info` 显示路径、大小、哈希、license、ONNX Runtime 版本。
+
+## 13. 验收标准
+
+### 13.1 资产
+
+- `paperlit ingest ~/papers` 报告 25 PDF、17 md、work 数正确。
+- 原文件 mtime/内容不变；重复哈希被报告。
+- `doctor` 列出缺失文本、孤儿文件、别名冲突、索引版本。
+
+### 13.2 精确
+
+- `find seyb24` 命中 pdf + md。
+- `find "Guo 2019 fractional"` 命中。
+- `find 10.1145/3306346.3323031` 命中。
+- 结果带 `match_reason`；未命中退出码 3。
+
+### 13.3 文档转换
+
+- 电子版 PDF 生成 Markdown；
+- 输出含 `## Page N`；
+- 扫描版标 `low_quality`，不崩溃；
+- helper 由 Nix 提供；无运行时 pip 安装。
+
+### 13.4 语义
+
+- 模型缺失时 `search` 明确报错并给出修复命令。
+- `search "one-point scale independence"` 命中 Davis 2004。
+- `search "相关介质的分数高斯场"` 命中 Guo 2019。
+- 输出 coverage。
+- 断网时 semantic 仍可用；Khoj 不参与。
+- fp16 ONNX 与 fp32 参考排名一致（spike 已验证）。
+
+### 13.5 来源
+
+- `remote` 带 `[REMOTE]`。
+- `promote` 后 `origin` 仍为 remote；`curate` 后进入本地索引。
+- 本地 `search` 不返回 remote-cache。
+
+### 13.6 构建
+
+- `nix develop` 可用。
+- `nix build .#paperlit` 成功；从源码构建。
+- 构建期下载 ONNX/tokenizer 并校验 SHA-256。
+- 不构建/转换模型；不需要 torch/transformers。
+- 运行时 `model-info` 指向 store；`PAPERLIT_MODEL_DIR` 可覆盖。
+- `nix build` 后断网运行 `find/search` 正常。
+- `ldd` 无意外动态依赖；closure 体积/构建时间记录。
+
+## 14. 里程碑
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| M0 | 需求书 | 完成 v0.6 |
+| M1 | Rust 骨架 + catalog + exact | 待开始 |
+| M2 | 模型 spike + 文档转换 spike | **完成**（见 `spike/SPIKE.md`） |
+| M3 | PDF→Markdown + chunk + embedding + semantic | 待开始 |
+| M4 | 来源/promote/remote | 待开始 |
+| M5 | skill + orx/pi 集成 | 待开始 |
+| M6 | flake 打包 + vendor | 待开始 |
+
+## 15. 已确定 / 后续优化
+
+### 已确定
+
+- 模型：`Xenova/multilingual-e5-small` ONNX fp16。
+- 推理：ONNX Runtime。
+- 文档：vendored MarkItDown v0.1.4 + PDF 页号 patch。
+- 数据：`$XDG_DATA_HOME/paperlit`。
+- `work_id`：首作者+年份+短标题，冲突加 `-2`。
+- chunk：400 tokens / overlap 64 / max 500。
+- 远端缓存：只缓存 promote 的条目。
+- 跨语言：中→英必须；其他 best-effort。
+- v1 不做 `--include-remote`。
+
+### 后续优化
+
+- 更高质量的 rerank（可选）。
+- OCR（扫描版）。
+- 更细的 PDF 版面/公式保留。
+- 模型更新与 reindex 自动化。
+- 如果 ONNX Runtime 的 Rust 绑定有问题，切换到受控 Python helper。
+
+## 16. 风险
+
+- **ONNX Runtime 原生依赖**：Nix 打包/动态加载需要验证；有 Python helper 兜底。
+- **预构建 ONNX 的来源**：Xenova 的转换版需确认 license/model card；源模型 MIT。
+- **模型体积**：225MB，比量化版大；不选量化是因为质量下降。
+- **PDF 文本质量**：双栏、公式、扫描版会降低检索质量；需 `text_quality`。
+- **跨语言质量**：中文 query 对英文文档的召回需在真实语料上继续验证。
+- **技能竞争**：orx 内置 `orx-lit-review` 可能抢先；需要项目级硬规则。
+- **数据完整性**：ingest/升级必须原子化。
+
+## 17. 附录 A：skill 草案
+
+```markdown
+---
+name: paperlit
+description: 本地文献优先检索：先精确查询和本地语义搜索，再考虑远端；所有结果必须标注来源。
+---
+
+# paperlit
+
+1. `paperlit find "<标题/作者/别名/DOI/arXiv>" --json`
+2. 概念性问题：`paperlit search "<问题>" --json`
+3. 本地命中：读本地 md/笔记，引用 `[LOCAL·curated]` / `[LOCAL·note]` 和路径。
+4. 本地未命中：明确说“本地没有”，再 `paperlit remote "<query>" --json`；
+   每个远端结果必须标 `[REMOTE·<source>]`。
+5. 不直接调用 `orx discover`；统一走 `paperlit remote`。
+6. 不自动 promote；只有用户明确要求时才 `promote`/`curate`。
+7. 回答保留 `source`、`status`、`origin`、`coverage`。
+```
+
+## 18. 当前交付物
+
+- `~/paperlit/REQUIREMENTS.md`（本文档）
+- `~/paperlit/vendor/markitdown/`（vendored MarkItDown v0.1.4）
+- `~/paperlit/spike/SPIKE.md` + spike 脚本/结果
+
+> 下一步：M1（Rust 骨架 + catalog + exact）。M2 已完成，不再重复 spike。

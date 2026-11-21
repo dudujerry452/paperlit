@@ -1,0 +1,335 @@
+{
+  "keys": [
+    "guo2019",
+    "davis2004",
+    "seyb2024",
+    "cui2026",
+    "xu2025",
+    "jensen2001"
+  ],
+  "queries": [
+    {
+      "lang": "zh",
+      "query": "相关介质的分数高斯场",
+      "target": "guo2019"
+    },
+    {
+      "lang": "zh",
+      "query": "单点尺度无关性",
+      "target": "davis2004"
+    },
+    {
+      "lang": "zh",
+      "query": "微表面与参与介质的统一光传输理论",
+      "target": "seyb2024"
+    },
+    {
+      "lang": "zh",
+      "query": "高斯过程隐式表面的无实现渲染",
+      "target": "cui2026"
+    },
+    {
+      "lang": "zh",
+      "query": "稀疏卷积加速高斯过程隐式表面",
+      "target": "xu2025"
+    },
+    {
+      "lang": "zh",
+      "query": "次表面散射的实用模型",
+      "target": "jensen2001"
+    },
+    {
+      "lang": "en",
+      "query": "fractional Gaussian fields for spatially correlated media",
+      "target": "guo2019"
+    },
+    {
+      "lang": "en",
+      "query": "one-point scale independence",
+      "target": "davis2004"
+    },
+    {
+      "lang": "en",
+      "query": "unified theory of light transport with stochastic geometry",
+      "target": "seyb2024"
+    },
+    {
+      "lang": "en",
+      "query": "realization-free rendering from level-crossing statistics",
+      "target": "cui2026"
+    },
+    {
+      "lang": "en",
+      "query": "practical Gaussian process implicit surfaces with sparse convolutions",
+      "target": "xu2025"
+    },
+    {
+      "lang": "en",
+      "query": "practical model for subsurface light transport",
+      "target": "jensen2001"
+    }
+  ],
+  "reference": {
+    "metrics": {
+      "top1": 0.5,
+      "top3": 0.9166666666666666,
+      "mrr": 0.7152777777777778
+    },
+    "rows": [
+      {
+        "rank": 1,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "xu2025",
+          "cui2026"
+        ],
+        "score": 0.8356446027755737
+      },
+      {
+        "rank": 2,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "davis2004",
+          "xu2025"
+        ],
+        "score": 0.7829470634460449
+      },
+      {
+        "rank": 4,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "cui2026",
+          "jensen2001"
+        ],
+        "score": 0.8091328144073486
+      },
+      {
+        "rank": 3,
+        "top1": "xu2025",
+        "top3": [
+          "xu2025",
+          "guo2019",
+          "cui2026"
+        ],
+        "score": 0.8111283779144287
+      },
+      {
+        "rank": 2,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "xu2025",
+          "cui2026"
+        ],
+        "score": 0.832721471786499
+      },
+      {
+        "rank": 2,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "jensen2001",
+          "cui2026"
+        ],
+        "score": 0.8197060823440552
+      },
+      {
+        "rank": 1,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "cui2026",
+          "davis2004"
+        ],
+        "score": 0.8908582925796509
+      },
+      {
+        "rank": 1,
+        "top1": "davis2004",
+        "top3": [
+          "davis2004",
+          "cui2026",
+          "xu2025"
+        ],
+        "score": 0.8031907081604004
+      },
+      {
+        "rank": 1,
+        "top1": "seyb2024",
+        "top3": [
+          "seyb2024",
+          "jensen2001",
+          "cui2026"
+        ],
+        "score": 0.8855466246604919
+      },
+      {
+        "rank": 2,
+        "top1": "xu2025",
+        "top3": [
+          "xu2025",
+          "cui2026",
+          "guo2019"
+        ],
+        "score": 0.8380069732666016
+      },
+      {
+        "rank": 1,
+        "top1": "xu2025",
+        "top3": [
+          "xu2025",
+          "cui2026",
+          "seyb2024"
+        ],
+        "score": 0.8828322291374207
+      },
+      {
+        "rank": 1,
+        "top1": "jensen2001",
+        "top3": [
+          "jensen2001",
+          "seyb2024",
+          "cui2026"
+        ],
+        "score": 0.884601354598999
+      }
+    ]
+  },
+  "gguf": {
+    "metrics": {
+      "top1": 0.5,
+      "top3": 0.9166666666666666,
+      "mrr": 0.7152777777777778
+    },
+    "rows": [
+      {
+        "rank": 1,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "xu2025",
+          "cui2026"
+        ],
+        "score": 0.8373631834983826
+      },
+      {
+        "rank": 2,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "davis2004",
+          "xu2025"
+        ],
+        "score": 0.7866299152374268
+      },
+      {
+        "rank": 4,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "cui2026",
+          "jensen2001"
+        ],
+        "score": 0.811715841293335
+      },
+      {
+        "rank": 3,
+        "top1": "xu2025",
+        "top3": [
+          "xu2025",
+          "guo2019",
+          "cui2026"
+        ],
+        "score": 0.8166700601577759
+      },
+      {
+        "rank": 2,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "xu2025",
+          "cui2026"
+        ],
+        "score": 0.8347071409225464
+      },
+      {
+        "rank": 2,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "jensen2001",
+          "cui2026"
+        ],
+        "score": 0.8248533010482788
+      },
+      {
+        "rank": 1,
+        "top1": "guo2019",
+        "top3": [
+          "guo2019",
+          "cui2026",
+          "davis2004"
+        ],
+        "score": 0.8891758918762207
+      },
+      {
+        "rank": 1,
+        "top1": "davis2004",
+        "top3": [
+          "davis2004",
+          "cui2026",
+          "xu2025"
+        ],
+        "score": 0.8051788806915283
+      },
+      {
+        "rank": 1,
+        "top1": "seyb2024",
+        "top3": [
+          "seyb2024",
+          "jensen2001",
+          "cui2026"
+        ],
+        "score": 0.8877465724945068
+      },
+      {
+        "rank": 2,
+        "top1": "xu2025",
+        "top3": [
+          "xu2025",
+          "cui2026",
+          "guo2019"
+        ],
+        "score": 0.8393122553825378
+      },
+      {
+        "rank": 1,
+        "top1": "xu2025",
+        "top3": [
+          "xu2025",
+          "cui2026",
+          "seyb2024"
+        ],
+        "score": 0.8843072056770325
+      },
+      {
+        "rank": 1,
+        "top1": "jensen2001",
+        "top3": [
+          "jensen2001",
+          "seyb2024",
+          "guo2019"
+        ],
+        "score": 0.8859877586364746
+      }
+    ]
+  },
+  "cross_model_cosine": {
+    "mean": 0.9994460344314575,
+    "min": 0.9982746243476868,
+    "max": 0.9998244643211365
+  }
+}
