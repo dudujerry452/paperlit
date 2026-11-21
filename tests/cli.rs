@@ -1,0 +1,649 @@
+//! End-to-end tests against the real binary.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_paperlit")
+}
+
+fn run(data: &Path, args: &[&str]) -> Output {
+    run_env(data, args, &[])
+}
+
+fn run_env(data: &Path, args: &[&str], extra: &[(&str, String)]) -> Output {
+    let mut cmd = Command::new(bin());
+    cmd.args(args)
+        .env("PAPERLIT_DATA", data)
+        .env_remove("PAPERLIT_ROOT")
+        .env_remove("PAPERLIT_MODEL_DIR")
+        .env_remove("PAPERLIT_PDF2MD")
+        .env_remove("PAPERLIT_ORX")
+        .env_remove("FAKE_ORX_MODE");
+    for (key, value) in extra {
+        cmd.env(key, value);
+    }
+    cmd.output().expect("run paperlit")
+}
+
+fn run_ok(data: &Path, args: &[&str]) -> Output {
+    let out = run(data, args);
+    assert!(
+        out.status.success(),
+        "command {:?} failed: {}\n{}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).expect("valid json")
+}
+
+const GUO_MD: &str = "\
+Fractional Gaussian Fields for Modeling and Rendering of
+Spatially-Correlated Media
+
+JIE GUO, Nanjing University
+
+Abstract
+We study fractional Gaussian fields.
+
+https://doi.org/10.1145/3306346.3323031
+";
+
+const SEYB_MD: &str = "\
+从微面元到参与介质：基于随机几何的光传输统一理论
+
+DARIO SEYB, Dartmouth College, USA
+EUGENE D'EON, NVIDIA, USA
+
+图 1. 2024 年的示例。
+";
+
+fn pdf(title: &str, author: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.4\n1 0 obj << /Title ({title}) /Author ({author}) /CreationDate (D:20240101000000Z) >>\n%%EOF\n"
+    )
+    .into_bytes()
+}
+
+fn fixture() -> (TempDir, PathBuf, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let corpus = tmp.path().join("papers");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(corpus.join("pdf/dup/sub")).unwrap();
+    fs::create_dir_all(corpus.join("md")).unwrap();
+    fs::create_dir_all(corpus.join("notes")).unwrap();
+
+    fs::write(
+        corpus.join("pdf/guo19-fractional-gaussian-fields.pdf"),
+        pdf("Fractional Gaussian Fields", "Jie Guo"),
+    )
+    .unwrap();
+    fs::write(
+        corpus.join("pdf/seyb24-unified-theory.pdf"),
+        pdf("From Microfacets to Participating Media", "Dario Seyb"),
+    )
+    .unwrap();
+    let dup = pdf("Dont Splat your Gaussians", "Jorge Condor");
+    fs::write(corpus.join("pdf/dup/donsplat.pdf"), &dup).unwrap();
+    fs::write(corpus.join("pdf/dup/sub/donsplat.pdf"), &dup).unwrap();
+
+    fs::write(
+        corpus.join("md/guo19-fractional-gaussian-fields.md"),
+        GUO_MD,
+    )
+    .unwrap();
+    fs::write(
+        corpus.join(
+            "md/From microfacets to participating media A unified theory of light transport with stochastic geometry.md",
+        ),
+        SEYB_MD,
+    )
+    .unwrap();
+    fs::write(
+        corpus.join("notes/idea.md"),
+        "---\ntitle: FGF reading notes\ndate: 2026-01-02\n---\n\nA note.\n",
+    )
+    .unwrap();
+    (tmp, corpus, data)
+}
+
+#[test]
+fn dry_run_has_no_side_effects_and_reports_counts() {
+    let (_tmp, corpus, data) = fixture();
+    let before: Vec<(PathBuf, u64, std::time::SystemTime)> = fs::read_dir(corpus.join("pdf"))
+        .unwrap()
+        .flatten()
+        .chain(fs::read_dir(corpus.join("md")).unwrap().flatten())
+        .map(|e| {
+            let m = e.metadata().unwrap();
+            (e.path(), m.len(), m.modified().unwrap())
+        })
+        .collect();
+
+    let out = run_ok(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--dry-run", "--json"],
+    );
+    let report = json(&out);
+    assert_eq!(report["pdf_files"], 4);
+    assert_eq!(report["md_files"], 2);
+    assert_eq!(report["note_files"], 1);
+    assert_eq!(report["works"], 4);
+    assert_eq!(report["paper_works"], 3);
+    assert_eq!(report["note_works"], 1);
+    assert_eq!(report["new_files"], 7);
+    assert_eq!(report["duplicates"].as_array().unwrap().len(), 1);
+    assert!(!data.exists(), "dry-run created {}", data.display());
+
+    let after: Vec<(PathBuf, u64, std::time::SystemTime)> = fs::read_dir(corpus.join("pdf"))
+        .unwrap()
+        .flatten()
+        .chain(fs::read_dir(corpus.join("md")).unwrap().flatten())
+        .map(|e| {
+            let m = e.metadata().unwrap();
+            (e.path(), m.len(), m.modified().unwrap())
+        })
+        .collect();
+    assert_eq!(before, after, "dry-run changed corpus files");
+}
+
+#[test]
+fn ingest_and_exact_queries() {
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    let out = run_ok(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--no-convert", "--json"],
+    );
+    let report = json(&out);
+    assert_eq!(report["works"], 4);
+    assert_eq!(report["new_files"], 7);
+
+    // Alias / filename stem.
+    let out = run_ok(&data, &["find", "seyb24", "--json"]);
+    let hits = json(&out);
+    assert_eq!(hits[0]["work_id"], "seyb2024mpm");
+    assert!(hits[0]["match_reason"].as_str().unwrap().contains("alias"));
+
+    // Multi-word FTS AND over author/title/year.
+    let out = run_ok(&data, &["find", "Guo", "2019", "fractional", "--json"]);
+    let hits = json(&out);
+    assert_eq!(hits[0]["work_id"], "guo2019fgf");
+    assert!(hits[0]["match_reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("fts:"));
+
+    // DOI.
+    let out = run_ok(&data, &["find", "10.1145/3306346.3323031", "--json"]);
+    let hits = json(&out);
+    assert_eq!(hits[0]["work_id"], "guo2019fgf");
+    assert_eq!(hits[0]["match_reason"], "doi=10.1145/3306346.3323031");
+
+    // No match is an explicit exit code 3.
+    let out = run(&data, &["find", "does-not-exist-xyz"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no local work"));
+
+    // get paths and role filters.
+    let out = run_ok(&data, &["get", "guo2019fgf", "--json"]);
+    let got = json(&out);
+    assert_eq!(got["paths"].as_array().unwrap().len(), 2);
+    let out = run_ok(&data, &["get", "guo2019fgf", "--md", "--json"]);
+    let got = json(&out);
+    assert!(got["paths"][0].as_str().unwrap().ends_with(".md"));
+    let out = run(&data, &["get", "guo2019fgf", "--note"]);
+    assert_eq!(out.status.code(), Some(3));
+
+    // Provenance label.
+    let out = run_ok(&data, &["find", "seyb24"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("[LOCAL·curated]"));
+
+    // Note-only work uses the note label.
+    let out = run_ok(&data, &["find", "FGF", "reading", "--json"]);
+    let hits = json(&out);
+    assert_eq!(hits[0]["roles"][0], "note");
+    let out = run_ok(&data, &["find", "FGF", "reading"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("[LOCAL·note]"));
+}
+
+#[test]
+fn ingest_is_idempotent() {
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+    let out = run_ok(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--no-convert", "--json"],
+    );
+    let report = json(&out);
+    assert_eq!(report["new_works"], 0);
+    assert_eq!(report["new_files"], 0);
+    assert_eq!(report["updated_files"], 0);
+    assert_eq!(report["unchanged_files"], 7);
+}
+
+#[test]
+fn doctor_reports_missing_text_duplicates_and_orphans() {
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+
+    let out = run_ok(&data, &["doctor", "--json"]);
+    let doc = json(&out);
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["missing_text"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["duplicate_hashes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        doc["duplicate_hashes"][0]["paths"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(doc["orphan_files"].as_array().unwrap().is_empty());
+
+    // Delete a cataloged file and re-check.
+    fs::remove_file(corpus.join("pdf/guo19-fractional-gaussian-fields.pdf")).unwrap();
+    let out = run_ok(&data, &["doctor", "--json"]);
+    let doc = json(&out);
+    assert_eq!(doc["orphan_files"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn link_adds_alias_and_rejects_duplicate_doi() {
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+
+    run_ok(&data, &["link", "seyb2024mpm", "--alias", "微面元统一理论"]);
+    let out = run_ok(&data, &["find", "微面元统一理论", "--json"]);
+    let hits = json(&out);
+    assert_eq!(hits[0]["work_id"], "seyb2024mpm");
+
+    let out = run(
+        &data,
+        &["link", "seyb2024mpm", "--doi", "10.1145/3306346.3323031"],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already belongs"));
+}
+
+#[test]
+fn out_of_scope_commands_fail_explicitly() {
+    let (_tmp, _corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    // `model fetch` needs network and is deferred to M6.
+    let out = run(&data, &["model", "fetch", "--json"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("deferred"));
+    // Semantic search before indexing is an explicit index error.
+    let out = run(&data, &["search", "one-point", "scale"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("reindex --semantic"));
+    // Promote needs an id.
+    let out = run(&data, &["promote", "not-an-id"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+fn fake_pdf_helper(dir: &Path) -> PathBuf {
+    let script = dir.join("pdf2md.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\nprintf '## Page 1\\n\\n%s\\n' \"$(printf 'converted text %.0s' $(seq 1 40))\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+    }
+    script
+}
+
+#[test]
+fn pdf_conversion_writes_derived_text_and_is_idempotent() {
+    let (tmp, corpus, data) = fixture();
+    let helper = fake_pdf_helper(tmp.path());
+    let out = run_env(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--json"],
+        &[("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json(&out);
+    assert_eq!(report["converted"], 1, "only donsplat lacks md");
+    assert_eq!(report["conversion_failures"], 0);
+    assert_eq!(report["missing_text"].as_array().unwrap().len(), 0);
+
+    let out = run_ok(&data, &["find", "donsplat", "--json"]);
+    let work_id = json(&out)[0]["work_id"].as_str().unwrap().to_string();
+    let out = run_ok(&data, &["get", &work_id, "--md", "--json"]);
+    let got = json(&out);
+    let md = got["paths"][0].as_str().unwrap();
+    assert!(md.contains("/text/"), "{md}");
+    let text = fs::read_to_string(md).unwrap();
+    assert!(text.contains("## Page 1"));
+
+    // Second ingest attaches the derived text instead of converting again.
+    let out = run_env(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--no-convert", "--json"],
+        &[],
+    );
+    let report = json(&out);
+    assert_eq!(report["converted"], 0);
+    assert_eq!(report["new_files"], 0);
+    assert_eq!(report["unchanged_files"], 8);
+}
+
+#[test]
+fn write_md_writes_into_corpus_once() {
+    let (tmp, corpus, data) = fixture();
+    let helper = fake_pdf_helper(tmp.path());
+    let out = run_env(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--write-md", "--json"],
+        &[("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let target = corpus.join("md/donsplat.md");
+    assert!(target.is_file());
+    let before = fs::read(&target).unwrap();
+    // A second --write-md run must not overwrite the corpus file.
+    let out = run_env(
+        &data,
+        &["ingest", corpus.to_str().unwrap(), "--write-md", "--json"],
+        &[("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned())],
+    );
+    assert!(out.status.success());
+    assert_eq!(fs::read(&target).unwrap(), before);
+}
+
+#[test]
+fn semantic_search_when_model_and_ort_are_available() {
+    let model_dir = std::env::var_os("PAPERLIT_MODEL_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| {
+                PathBuf::from(h).join("shared/paperlit/models/multilingual-e5-small/2026-11-21")
+            })
+        })
+        .filter(|p| p.join("model.onnx").is_file());
+    let Some(model_dir) = model_dir else {
+        eprintln!("skipping semantic test: model dir missing");
+        return;
+    };
+    if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+        eprintln!("skipping semantic test: ORT_DYLIB_PATH missing");
+        return;
+    }
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+
+    let out = run_env(
+        &data,
+        &[
+            "model-info",
+            "--model-dir",
+            model_dir.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    );
+    let info = json(&out);
+    assert_eq!(info["ok"], true);
+    assert_eq!(info["dim"], 384);
+
+    let out = run_env(
+        &data,
+        &[
+            "reindex",
+            "--semantic",
+            "--model-dir",
+            model_dir.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json(&out);
+    assert!(report["semantic"]["chunks"].as_i64().unwrap() >= 2);
+
+    let out = run_env(
+        &data,
+        &[
+            "search",
+            "fractional Gaussian fields",
+            "--model-dir",
+            model_dir.to_str().unwrap(),
+            "--limit",
+            "5",
+            "--json",
+        ],
+        &[],
+    );
+    let hits = json(&out);
+    assert_eq!(hits[0]["work_id"], "guo2019fgf");
+    assert!(hits[0]["coverage"].as_f64().unwrap() > 0.0);
+}
+
+fn fake_orx(dir: &Path) -> PathBuf {
+    let script = dir.join("orx-fake.sh");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+mode="${FAKE_ORX_MODE:-ok}"
+if [ "$1" = "discover" ]; then
+  if [ "$mode" = "fail" ]; then echo "network down" >&2; exit 1; fi
+  if [ "$mode" = "empty" ]; then echo "[]"; exit 0; fi
+  cat <<'JSON'
+[
+  {
+    "source": "alphaxiv",
+    "id": "2610.40113",
+    "title": "Remote FGF Paper",
+    "abstract": "A remote paper about fractional Gaussian fields.",
+    "publicationDate": "2026-10-29T14:13:07.000Z",
+    "votes": 3,
+    "snippets": [{"snippet": "remote snippet"}]
+  },
+  {
+    "source": "alphaxiv",
+    "id": "2609.18375",
+    "title": "Another Remote Paper",
+    "abstract": "Another abstract.",
+    "publicationDate": "2026-09-16T09:31:19.000Z",
+    "votes": 1,
+    "snippets": []
+  }
+]
+JSON
+  exit 0
+fi
+if [ "$1" = "paper" ]; then
+  if [ "$mode" = "fail" ]; then echo "network down" >&2; exit 1; fi
+  ID="$2"
+  printf '# Remote FGF Paper\n'
+  printf 'Alice Example, Bob Example\n'
+  printf '2026-10-29 · 3 citations\n'
+  printf 'DOI: https://doi.org/10.9999/%s\n' "$ID"
+  printf '\n'
+  printf 'Remote abstract about fractional Gaussian fields and correlated media.\n'
+  exit 0
+fi
+echo "unexpected orx args: $*" >&2
+exit 2
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+    }
+    script
+}
+
+#[test]
+fn remote_search_is_read_only_and_labeled() {
+    let (tmp, _corpus, data) = fixture();
+    let orx = fake_orx(tmp.path());
+    let extra = vec![
+        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
+        ("FAKE_ORX_MODE", "ok".to_string()),
+    ];
+    let out = run_env(
+        &data,
+        &["remote", "fractional Gaussian fields", "--json"],
+        &extra,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let results = json(&out);
+    assert_eq!(results.as_array().unwrap().len(), 2);
+    assert_eq!(results[0]["label"], "[REMOTE·alphaxiv]");
+    assert_eq!(results[0]["provenance"], "remote:alphaxiv:2610.40113");
+    assert_eq!(results[0]["year"], 2026);
+    assert!(
+        !data.exists(),
+        "remote search must not create a catalog/data dir"
+    );
+
+    let out = run_env(&data, &["remote", "fractional Gaussian fields"], &extra);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("[REMOTE·alphaxiv]"));
+}
+
+#[test]
+fn remote_empty_and_network_failure_are_distinguished() {
+    let (tmp, _corpus, data) = fixture();
+    let orx = fake_orx(tmp.path());
+    let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
+    let out = run_env(
+        &data,
+        &["remote", "nothing"],
+        &[base.clone(), ("FAKE_ORX_MODE", "empty".into())],
+    );
+    assert_eq!(out.status.code(), Some(3));
+
+    let out = run_env(
+        &data,
+        &["remote", "nothing"],
+        &[base, ("FAKE_ORX_MODE", "fail".into())],
+    );
+    assert_eq!(out.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("network down"));
+}
+
+#[test]
+fn promote_then_curate_preserves_origin_and_labels() {
+    let (tmp, _corpus, data) = fixture();
+    let orx = fake_orx(tmp.path());
+    let extra = vec![
+        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
+        ("FAKE_ORX_MODE", "ok".to_string()),
+    ];
+    run_ok(&data, &["init"]);
+
+    let out = run_env(&data, &["promote", "alphaxiv:2610.40113", "--json"], &extra);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = json(&out);
+    let work_id = work["work_id"].as_str().unwrap().to_string();
+    assert_eq!(work["status"], "remote-cache");
+    assert_eq!(work["origin"], "remote:alphaxiv:2610.40113");
+    let path = work["files"][0]["path"].as_str().unwrap();
+    assert!(Path::new(path).is_file());
+    assert!(path.contains("/remote/alphaxiv/"));
+
+    // Default find only sees curated works.
+    let out = run(&data, &["find", "Remote FGF Paper"]);
+    assert_eq!(out.status.code(), Some(3));
+    let out = run_ok(&data, &["find", "Remote FGF Paper", "--all"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("[REMOTE·alphaxiv]"));
+
+    let out = run_ok(&data, &["curate", &work_id, "--json"]);
+    let work = json(&out);
+    assert_eq!(work["status"], "curated");
+    assert_eq!(work["origin"], "remote:alphaxiv:2610.40113");
+
+    let out = run_ok(&data, &["find", "Remote FGF Paper"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("[LOCAL·promoted]"));
+
+    // Promoting again is idempotent and must not downgrade a curated work.
+    let out = run_env(&data, &["promote", "alphaxiv:2610.40113", "--json"], &extra);
+    let again = json(&out);
+    assert_eq!(again["work_id"], work_id);
+    assert_eq!(again["status"], "curated");
+    assert_eq!(again["files"].as_array().unwrap().len(), 1);
+
+    let out = run_ok(&data, &["stats", "--json"]);
+    let stats = json(&out);
+    assert!(stats["events"].as_i64().unwrap() >= 3);
+}
+
+#[test]
+fn promote_curate_flag_and_failure() {
+    let (tmp, _corpus, data) = fixture();
+    let orx = fake_orx(tmp.path());
+    let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
+    run_ok(&data, &["init"]);
+
+    let out = run_env(
+        &data,
+        &["promote", "openalex:W123", "--curate", "--json"],
+        &[base.clone(), ("FAKE_ORX_MODE", "ok".into())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = json(&out);
+    assert_eq!(work["status"], "curated");
+    assert_eq!(work["origin"], "remote:openalex:W123");
+
+    let out = run_env(
+        &data,
+        &["promote", "alphaxiv:9999.99999", "--json"],
+        &[base, ("FAKE_ORX_MODE", "fail".into())],
+    );
+    assert_eq!(out.status.code(), Some(5));
+    let out = run(&data, &["find", "Remote FGF Paper", "--all"]);
+    // Only the openalex work exists; the failed promote wrote nothing.
+    assert_eq!(out.status.code(), Some(0));
+}

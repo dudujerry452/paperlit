@@ -1,0 +1,832 @@
+//! Remote retrieval via `orx` and the explicit promote/curate path.
+//!
+//! `orx` is the only component allowed to touch the network.  Remote results
+//! are read-only by default and always labelled `[REMOTE·<source>]`.
+//! `promote` is the only path that writes them into the catalog.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use anyhow::Result;
+use regex::Regex;
+use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::convert::write_atomic;
+use crate::db::{self, file_id_for_path, load_work, now, open_optional_rw, record_event};
+use crate::error::{fail, not_found, unavailable};
+use crate::metadata::sha256_file;
+use crate::model::Work;
+use crate::text;
+
+const SOURCES: &[&str] = &["alphaxiv", "openalex", "biorxiv", "pubmed"];
+
+#[derive(Debug, Clone)]
+pub struct RemoteOptions {
+    pub strategy: String,
+    pub limit: usize,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteResult {
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub year: Option<i64>,
+    pub published: Option<String>,
+    pub doi: Option<String>,
+    pub arxiv_id: Option<String>,
+    pub url: Option<String>,
+    #[serde(rename = "abstract")]
+    pub abstract_text: Option<String>,
+    pub snippets: Vec<String>,
+    pub votes: Option<i64>,
+    pub provenance: String,
+    pub label: String,
+    #[serde(skip)]
+    pub report: Option<String>,
+}
+
+impl RemoteResult {
+    fn new(source: &str, id: &str) -> Self {
+        let label = format!("[REMOTE·{source}]");
+        Self {
+            source: source.to_string(),
+            id: id.to_string(),
+            title: String::new(),
+            authors: Vec::new(),
+            year: None,
+            published: None,
+            doi: None,
+            arxiv_id: None,
+            url: None,
+            abstract_text: None,
+            snippets: Vec::new(),
+            votes: None,
+            provenance: format!("remote:{source}:{id}"),
+            label,
+            report: None,
+        }
+    }
+}
+
+fn orx_program() -> String {
+    std::env::var("PAPERLIT_ORX").unwrap_or_else(|_| "orx".to_string())
+}
+
+fn run_orx(args: &[String]) -> Result<String> {
+    let program = orx_program();
+    let output = Command::new(&program)
+        .args(args)
+        .output()
+        .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(fail(
+            5,
+            format!(
+                "{program} {} failed (exit {}): {}",
+                args.first().cloned().unwrap_or_default(),
+                output.status.code().unwrap_or(-1),
+                stderr.trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(fail(2, "empty remote query"));
+    }
+    if let Some((source, id)) = parse_remote_ref(query) {
+        let source = opts
+            .source
+            .clone()
+            .filter(|s| SOURCES.contains(&s.as_str()))
+            .unwrap_or_else(|| source.unwrap_or_else(|| detect_source(&id)));
+        return Ok(vec![fetch_paper(&source, &id)?]);
+    }
+    discover(&opts.strategy, query, opts.limit)
+}
+
+fn discover(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>> {
+    let strategy = match strategy {
+        "keyword" | "embedding" | "openalex" | "biorxiv" | "pubmed" => strategy,
+        other => {
+            return Err(fail(
+                2,
+                format!("unknown remote strategy {other:?}; use keyword, embedding, openalex, biorxiv, or pubmed"),
+            ))
+        }
+    };
+    let args = vec![
+        "discover".to_string(),
+        strategy.to_string(),
+        query.to_string(),
+        "--limit".to_string(),
+        limit.max(1).to_string(),
+        "--no-telemetry".to_string(),
+    ];
+    let stdout = run_orx(&args)?;
+    let json = match serde_json::from_str::<Value>(&stdout) {
+        Ok(v) => v,
+        Err(_) => {
+            let start = stdout
+                .find('[')
+                .or_else(|| stdout.find('{'))
+                .ok_or_else(|| fail(5, "orx discover returned no JSON; check `orx` output"))?;
+            serde_json::from_str(&stdout[start..])
+                .map_err(|e| fail(5, format!("parsing orx discover JSON: {e}")))?
+        }
+    };
+    let items = match json {
+        Value::Array(items) => items,
+        Value::Object(mut obj) => obj
+            .remove("results")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(result) = parse_discover_item(&item, strategy) {
+            out.push(result);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {
+    let id = item
+        .get("id")
+        .and_then(|v| v.as_str())
+        .or_else(|| item.get("paperId").and_then(|v| v.as_str()))?
+        .to_string();
+    let source = item
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or(strategy)
+        .to_string();
+    let mut r = RemoteResult::new(&source, &id);
+    r.title = item
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    r.abstract_text = item
+        .get("abstract")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+    r.published = item
+        .get("publicationDate")
+        .or_else(|| item.get("published"))
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+    r.year = item.get("year").and_then(|v| v.as_i64()).or_else(|| {
+        r.published
+            .as_deref()
+            .and_then(|d| d.get(0..4)?.parse().ok())
+    });
+    r.votes = item.get("votes").and_then(|v| v.as_i64());
+    r.url = item
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .or_else(|| Some(default_url(&source, &id)));
+    r.authors = item
+        .get("authors")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    a.as_str().map(ToOwned::to_owned).or_else(|| {
+                        a.get("name")
+                            .and_then(|n| n.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    r.snippets = item
+        .get("snippets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    s.as_str().map(ToOwned::to_owned).or_else(|| {
+                        s.get("snippet")
+                            .and_then(|x| x.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    classify_id(&mut r);
+    Some(r)
+}
+
+fn classify_id(r: &mut RemoteResult) {
+    if let Some(doi) = crate::metadata::extract_doi(&r.id) {
+        r.doi = Some(doi);
+    }
+    if let Some(arxiv) = crate::metadata::extract_arxiv(&r.id) {
+        r.arxiv_id = Some(arxiv);
+    }
+    if r.doi.is_none() && r.arxiv_id.is_none() {
+        if r.id.chars().all(|c| c.is_ascii_digit()) && r.id.len() >= 7 {
+            r.doi = None;
+        } else if r.id.starts_with('W') && r.id[1..].chars().all(|c| c.is_ascii_digit()) {
+            // OpenAlex work id.
+        } else if r.id.contains('.') && r.id.split('.').next().is_some_and(|p| p.len() == 4) {
+            r.arxiv_id = Some(text::normalize_arxiv(&r.id));
+        }
+    }
+}
+
+fn default_url(source: &str, id: &str) -> String {
+    match source {
+        "alphaxiv" => format!("https://www.alphaxiv.org/abs/{id}"),
+        "openalex" => format!("https://openalex.org/{id}"),
+        "biorxiv" => format!("https://www.biorxiv.org/content/{id}"),
+        "pubmed" => format!("https://pubmed.ncbi.nlm.nih.gov/{id}/"),
+        _ => id.to_string(),
+    }
+}
+
+fn fetch_paper(source: &str, id: &str) -> Result<RemoteResult> {
+    let mut args = vec![
+        "paper".to_string(),
+        id.to_string(),
+        "--no-telemetry".to_string(),
+    ];
+    if SOURCES.contains(&source) {
+        args.push("--source".to_string());
+        args.push(source.to_string());
+    }
+    let text = run_orx(&args)?;
+    let mut r = RemoteResult::new(source, id);
+    parse_paper_text(&mut r, &text);
+    r.report = Some(text);
+    Ok(r)
+}
+
+fn parse_paper_text(r: &mut RemoteResult, text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0usize;
+
+    // alphaXiv reports start with a link line and contain no YAML/DOI header.
+    if let Some(first) = lines.first() {
+        if let Some(url) = first.trim().strip_prefix("alphaXiv:") {
+            r.url = Some(url.trim().to_string());
+            idx = 1;
+        }
+    }
+    let title_idx = lines
+        .iter()
+        .enumerate()
+        .skip(idx)
+        .find(|(_, l)| l.trim_start().starts_with("# "))
+        .map(|(i, _)| i)
+        .or_else(|| {
+            lines
+                .iter()
+                .enumerate()
+                .skip(idx)
+                .find(|(_, l)| {
+                    let t = l.trim();
+                    !t.is_empty() && !t.starts_with("DOI:")
+                })
+                .map(|(i, _)| i)
+        })
+        .unwrap_or(idx);
+    if let Some(line) = lines.get(title_idx) {
+        r.title = line.trim().trim_start_matches('#').trim().to_string();
+    }
+
+    // Author block: lines between the title and the first affiliation/abstract.
+    let mut author_fragments: Vec<&str> = Vec::new();
+    let mut after_authors = title_idx + 1;
+    for (i, line) in lines.iter().enumerate().skip(title_idx + 1) {
+        let t = line.trim();
+        if t.is_empty() {
+            if author_fragments.is_empty() {
+                continue;
+            }
+            after_authors = i + 1;
+            break;
+        }
+        if t.starts_with('#') || t.starts_with("DOI:") || looks_like_date(t) {
+            after_authors = i;
+            break;
+        }
+        if looks_like_affiliation(t) {
+            after_authors = i;
+            break;
+        }
+        author_fragments.push(t);
+        after_authors = i + 1;
+    }
+    if !author_fragments.is_empty() {
+        let joined = author_fragments.join(" ");
+        for fragment in joined.split([',', ';']) {
+            if let Some(name) = clean_author_fragment(fragment) {
+                if !r
+                    .authors
+                    .iter()
+                    .any(|a| text::normalize(a) == text::normalize(&name))
+                {
+                    r.authors.push(name);
+                }
+            }
+        }
+    }
+
+    // Date / DOI lines may appear before or after the author block.
+    for line in &lines {
+        let t = line.trim();
+        if r.published.is_none() && looks_like_date(t) {
+            r.published = Some(t.to_string());
+            r.year = t.get(0..4).and_then(|y| y.parse().ok());
+        }
+        if let Some(doi) = t.strip_prefix("DOI:") {
+            r.doi = Some(text::normalize_doi(doi.trim()));
+        }
+    }
+
+    // Abstract: first substantial paragraph after the author/affiliation block.
+    let mut abstract_lines = Vec::new();
+    for line in lines.iter().skip(after_authors) {
+        let t = line.trim();
+        if t.is_empty() {
+            if !abstract_lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        let lower = t.to_lowercase();
+        if lower.starts_with("i. introduction") || lower == "introduction" || t.starts_with("## ") {
+            break;
+        }
+        if looks_like_affiliation(t) || t.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if t.chars().count() > 20 {
+            abstract_lines.push(t);
+        }
+    }
+    if !abstract_lines.is_empty() {
+        r.abstract_text = Some(abstract_lines.join(" "));
+    }
+
+    if r.year.is_none() {
+        r.year = arxiv_year(&r.id);
+    }
+    if r.arxiv_id.is_none() && is_arxiv_id(&r.id) {
+        r.arxiv_id = Some(text::normalize_arxiv(&r.id));
+    }
+}
+
+fn looks_like_affiliation(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    const MARKERS: &[&str] = &[
+        "department",
+        "university",
+        "institute",
+        "laboratory",
+        "school",
+        "college",
+        "research",
+        "academy",
+        "faculty",
+        "universit",
+        "inria",
+        "cnrs",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+        || (line.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && line.chars().any(|c| c.is_ascii_uppercase()))
+}
+
+fn clean_author_fragment(fragment: &str) -> Option<String> {
+    let cleaned: String = fragment
+        .chars()
+        .filter(|c| c.is_alphabetic() || c.is_whitespace() || matches!(c, '-' | '\'' | '.'))
+        .collect();
+    let cleaned = cleaned
+        .split_whitespace()
+        .filter(|t| !t.eq_ignore_ascii_case("and"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    if tokens.len() < 2 || tokens.len() > 5 {
+        return None;
+    }
+    let lower = cleaned.to_lowercase();
+    if looks_like_affiliation(&lower) {
+        return None;
+    }
+    if !tokens
+        .iter()
+        .all(|t| t.chars().next().is_some_and(|c| c.is_uppercase()))
+    {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn arxiv_year(id: &str) -> Option<i64> {
+    let (yymm, _) = id.split_once('.')?;
+    if yymm.len() != 4 {
+        return None;
+    }
+    let yy: i64 = yymm.get(0..2)?.parse().ok()?;
+    Some(if yy < 90 { 2000 + yy } else { 1900 + yy })
+}
+
+fn looks_like_date(s: &str) -> bool {
+    s.len() >= 10
+        && s.as_bytes().get(4) == Some(&b'-')
+        && s.as_bytes().get(7) == Some(&b'-')
+        && s[0..4].chars().all(|c| c.is_ascii_digit())
+}
+
+fn parse_remote_ref(query: &str) -> Option<(Option<String>, String)> {
+    let q = query.trim();
+    if let Some((prefix, rest)) = q.split_once(':') {
+        if SOURCES.contains(&prefix) {
+            return Some((Some(prefix.to_string()), rest.to_string()));
+        }
+        if prefix.eq_ignore_ascii_case("arxiv") {
+            return Some((Some("alphaxiv".to_string()), rest.to_string()));
+        }
+    }
+    if q.starts_with("10.") && q.contains('/') {
+        return Some((None, q.to_string()));
+    }
+    if is_arxiv_id(q) {
+        return Some((Some("alphaxiv".to_string()), q.to_string()));
+    }
+    if q.starts_with('W') && q[1..].chars().all(|c| c.is_ascii_digit()) {
+        return Some((Some("openalex".to_string()), q.to_string()));
+    }
+    None
+}
+
+fn is_arxiv_id(q: &str) -> bool {
+    static NEW: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re =
+        NEW.get_or_init(|| Regex::new(r"^[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?$").expect("arxiv regex"));
+    re.is_match(q)
+}
+
+fn detect_source(id: &str) -> String {
+    if id.starts_with("10.1101/") {
+        "biorxiv".to_string()
+    } else if id.starts_with('W') && id[1..].chars().all(|c| c.is_ascii_digit()) {
+        "openalex".to_string()
+    } else if is_arxiv_id(id) {
+        "alphaxiv".to_string()
+    } else if id.chars().all(|c| c.is_ascii_digit()) {
+        "pubmed".to_string()
+    } else {
+        "openalex".to_string()
+    }
+}
+
+fn safe_id(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn report_path(cfg: &Config, source: &str, id: &str) -> PathBuf {
+    cfg.data_dir
+        .join("remote")
+        .join(source)
+        .join(format!("{}.md", safe_id(id)))
+}
+
+fn render_report(r: &RemoteResult) -> String {
+    let mut out = String::new();
+    out.push_str("---\n");
+    out.push_str(&format!("source: {}\n", r.source));
+    out.push_str(&format!("id: {}\n", r.id));
+    out.push_str(&format!("title: {}\n", r.title));
+    if !r.authors.is_empty() {
+        out.push_str(&format!("authors: {}\n", r.authors.join("; ")));
+    }
+    if let Some(published) = &r.published {
+        out.push_str(&format!("date: {published}\n"));
+    }
+    if let Some(doi) = &r.doi {
+        out.push_str(&format!("doi: {doi}\n"));
+    }
+    if let Some(arxiv) = &r.arxiv_id {
+        out.push_str(&format!("arxiv: {arxiv}\n"));
+    }
+    out.push_str(&format!("origin: {}\n", r.provenance));
+    out.push_str("---\n\n");
+    if let Some(report) = &r.report {
+        out.push_str(report.trim());
+        out.push('\n');
+    } else {
+        if let Some(abstract_text) = &r.abstract_text {
+            out.push_str(abstract_text.trim());
+            out.push_str("\n\n");
+        }
+        for snippet in &r.snippets {
+            out.push_str(snippet.trim());
+            out.push_str("\n\n");
+        }
+    }
+    out
+}
+
+fn remote_surname(name: &str) -> Option<String> {
+    let token = name
+        .split_whitespace()
+        .rfind(|t| t.chars().any(|c| c.is_alphabetic()))?;
+    let folded = text::ascii_fold(token).to_lowercase();
+    let clean: String = folded
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn make_work_id(conn: &rusqlite::Connection, r: &RemoteResult) -> Result<String> {
+    let author = r.authors.first().and_then(|a| remote_surname(a));
+    let acr = text::acronym(&r.title, 3);
+    let base = match (author, r.year) {
+        (Some(a), Some(y)) => format!("{a}{y}{acr}"),
+        _ => format!("remote-{}-{}", r.source, text::slugify(&r.id)),
+    };
+    let mut id = base.clone();
+    let mut n = 2;
+    loop {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM works WHERE work_id=?1)",
+            params![id],
+            |x| x.get(0),
+        )?;
+        if !exists {
+            return Ok(id);
+        }
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+}
+
+fn check_identifiers(conn: &rusqlite::Connection, result: &RemoteResult) -> Result<()> {
+    if let Some(doi) = result.doi.as_deref().map(text::normalize_doi) {
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT work_id FROM works WHERE doi_norm=?1",
+                params![doi],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(owner) = owner {
+            return Err(fail(
+                1,
+                format!("DOI {doi} already belongs to local work {owner}; no promote needed"),
+            ));
+        }
+    }
+    if let Some(arxiv) = result.arxiv_id.as_deref().map(text::normalize_arxiv) {
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT work_id FROM works WHERE arxiv_norm=?1",
+                params![arxiv],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(owner) = owner {
+            return Err(fail(
+                1,
+                format!("arXiv {arxiv} already belongs to local work {owner}; no promote needed"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
+    let (source, id) = match parse_remote_ref(remote_id) {
+        Some((Some(source), id)) => (source, id),
+        Some((None, id)) => (detect_source(&id), id),
+        None => {
+            return Err(fail(
+                2,
+                format!(
+                    "not a remote id: {remote_id:?} (use source:id, DOI, arXiv id, W…, or PMID)"
+                ),
+            ))
+        }
+    };
+    let Some(mut conn) = open_optional_rw(&cfg.db_path())? else {
+        return Err(unavailable("catalog not initialized; run `paperlit init`"));
+    };
+    let origin = format!("remote:{source}:{id}");
+
+    // Idempotent: an already promoted work does not need another network call.
+    let existing: Option<(String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT work_id, status, origin FROM works WHERE origin=?1",
+            params![origin],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((work_id, status, _)) = existing {
+        if status == "archived" {
+            return Err(fail(1, format!("work {work_id} is archived")));
+        }
+        if curate && status != "curated" {
+            return curate_impl(&mut conn, &work_id, true);
+        }
+        return load_work(&conn, &work_id)?
+            .ok_or_else(|| not_found(format!("work {work_id} disappeared")));
+    }
+
+    let result = fetch_paper(&source, &id)?;
+    check_identifiers(&conn, &result)?;
+    let content = render_report(&result);
+    let path = report_path(cfg, &source, &id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if path.exists() {
+        // Keep a previously cached report; metadata still comes from orx.
+    } else {
+        write_atomic(&path, content.as_bytes())?;
+    }
+    let (sha256, bytes) = sha256_file(&path)?;
+    let work_id = make_work_id(&conn, &result)?;
+    let ts = now();
+    let status = if curate { "curated" } else { "remote-cache" };
+    let curated_at = if curate { Some(ts) } else { None };
+    let doi_norm = result.doi.as_deref().map(text::normalize_doi);
+    let arxiv_norm = result.arxiv_id.as_deref().map(text::normalize_arxiv);
+
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO works(
+            work_id, kind, title, title_norm, year, doi, doi_norm, arxiv_id, arxiv_norm,
+            status, origin, created_at, updated_at, curated_at)
+         VALUES (?1, 'paper', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+        params![
+            work_id,
+            result.title,
+            text::normalize(&result.title),
+            result.year,
+            result.doi,
+            doi_norm,
+            result.arxiv_id,
+            arxiv_norm,
+            status,
+            origin,
+            ts,
+            curated_at,
+        ],
+    )?;
+    for (i, author) in result.authors.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO authors(work_id, position, name, name_norm) VALUES (?1, ?2, ?3, ?4)",
+            params![work_id, i as i64, author, text::normalize(author)],
+        )?;
+    }
+    let mut aliases: Vec<(String, &str)> = vec![
+        (work_id.clone(), "work_id"),
+        (result.title.clone(), "title"),
+        (id.clone(), "remote-id"),
+        (origin.clone(), "origin"),
+    ];
+    if let Some(doi) = &result.doi {
+        aliases.push((doi.clone(), "doi"));
+    }
+    if let Some(arxiv) = &result.arxiv_id {
+        aliases.push((arxiv.clone(), "arxiv"));
+    }
+    for (alias, kind) in aliases {
+        let norm = text::normalize(&alias);
+        if norm.is_empty() {
+            continue;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO aliases(work_id, alias, alias_norm, kind)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![work_id, alias, norm, kind],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO files(file_id, work_id, role, path, sha256, bytes, text_status,
+            version, added_at)
+         VALUES (?1, ?2, 'remote-report', ?3, ?4, ?5, 'available', 1, ?6)",
+        params![
+            file_id_for_path(&path),
+            work_id,
+            path.to_string_lossy(),
+            sha256,
+            bytes,
+            ts
+        ],
+    )?;
+    record_event(
+        &tx,
+        "promote",
+        Some(&work_id),
+        &serde_json::json!({
+            "source": source,
+            "id": id,
+            "origin": origin,
+            "curated": curate,
+            "path": path,
+        }),
+    )?;
+    tx.commit()?;
+    db::rebuild_fts(&conn)?;
+    load_work(&conn, &work_id)?.ok_or_else(|| not_found(format!("work {work_id} disappeared")))
+}
+
+pub fn curate(cfg: &Config, work_id: &str) -> Result<Work> {
+    let Some(mut conn) = open_optional_rw(&cfg.db_path())? else {
+        return Err(unavailable("catalog not initialized; run `paperlit init`"));
+    };
+    curate_impl(&mut conn, work_id, false)
+}
+
+fn curate_impl(conn: &mut rusqlite::Connection, work_id: &str, from_promote: bool) -> Result<Work> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM works WHERE work_id=?1",
+            params![work_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(status) = status else {
+        return Err(not_found(format!("work {work_id} not found")));
+    };
+    if status == "archived" {
+        return Err(fail(1, format!("work {work_id} is archived")));
+    }
+    if status != "curated" {
+        let ts = now();
+        conn.execute(
+            "UPDATE works SET status='curated', curated_at=?2, updated_at=?2 WHERE work_id=?1",
+            params![work_id, ts],
+        )?;
+        record_event(
+            conn,
+            "curate",
+            Some(work_id),
+            &serde_json::json!({ "from": status, "from_promote": from_promote }),
+        )?;
+        db::rebuild_fts(conn)?;
+    }
+    load_work(conn, work_id)?.ok_or_else(|| not_found(format!("work {work_id} disappeared")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_remote_refs() {
+        assert_eq!(
+            parse_remote_ref("alphaxiv:2610.40113"),
+            Some((Some("alphaxiv".into()), "2610.40113".into()))
+        );
+        assert_eq!(
+            parse_remote_ref("10.1145/3306346.3323031"),
+            Some((None, "10.1145/3306346.3323031".into()))
+        );
+        assert_eq!(
+            parse_remote_ref("2212.06125"),
+            Some((Some("alphaxiv".into()), "2212.06125".into()))
+        );
+        assert_eq!(parse_remote_ref("fractional gaussian fields"), None);
+    }
+
+    #[test]
+    fn safe_ids_keep_dots() {
+        assert_eq!(
+            safe_id("10.1145/3306346.3323031"),
+            "10.1145_3306346.3323031"
+        );
+    }
+}

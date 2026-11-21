@@ -1,0 +1,612 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use serde_json::json;
+
+use crate::config::Config;
+use crate::error::unavailable;
+use crate::ingest::{self, IngestOptions};
+use crate::maintenance::{self, LinkOptions};
+use crate::query::{self, FindOptions};
+use crate::remote::{self, RemoteOptions};
+use crate::schema::SCHEMA_VERSION;
+use crate::semantic::{self, SearchOptions};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "paperlit",
+    version,
+    about = "Local-first literature asset manager",
+    long_about = None
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Create the data directory and catalog schema.
+    Init {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ingest a corpus directory (read-only; SHA-256; idempotent).
+    Ingest {
+        /// Corpus root (default: $PAPERLIT_ROOT or ~/papers).
+        path: Option<PathBuf>,
+        /// Parse and report, but do not create or write anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip PDF -> Markdown conversion.
+        #[arg(long)]
+        no_convert: bool,
+        /// Write derived Markdown into <root>/md/ instead of the data dir.
+        #[arg(long)]
+        write_md: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deterministic local search (DOI/arXiv/alias/filename/FTS/fuzzy).
+    Find {
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Include remote-cache and stub works.
+        #[arg(long)]
+        all: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve a work_id to local paths.
+    Get {
+        work_id: String,
+        #[arg(long)]
+        pdf: bool,
+        #[arg(long)]
+        md: bool,
+        #[arg(long)]
+        note: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Semantic search over curated local text (offline, ONNX).
+    Search {
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remote search via orx. Read-only; results are marked [REMOTE].
+    Remote {
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// discover strategy: keyword, embedding, openalex, biorxiv, pubmed
+        #[arg(long, default_value = "keyword")]
+        source: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicitly ingest a remote result (remote-cache by default).
+    Promote {
+        remote_id: String,
+        #[arg(long)]
+        curate: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicitly move a remote-cache work into curated.
+    Curate {
+        work_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check missing text, orphans, duplicate hashes, alias conflicts.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report catalog counts and coverage.
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rebuild exact/FTS and/or semantic indexes.
+    Reindex {
+        #[arg(long)]
+        semantic: bool,
+        #[arg(long)]
+        exact: bool,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach metadata or a file to an existing work.
+    Link {
+        work_id: String,
+        #[arg(long)]
+        doi: Option<String>,
+        #[arg(long)]
+        arxiv: Option<String>,
+        #[arg(long = "alias")]
+        aliases: Vec<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Model management.
+    Model {
+        #[command(subcommand)]
+        command: ModelCommand,
+    },
+    /// Show model directory, dimensions, license, and SHA-256.
+    ModelInfo {
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print version and schema version.
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ModelCommand {
+    Fetch {
+        #[arg(long)]
+        dest: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    Info {
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+pub fn run(cli: Cli) -> Result<()> {
+    let cfg = Config::from_env()?;
+    match cli.command {
+        Command::Init { json } => {
+            let path = ingest::init(&cfg)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "initialized": path,
+                        "schema_version": SCHEMA_VERSION,
+                    }))?
+                );
+            } else {
+                println!("initialized paperlit catalog: {}", path.display());
+                println!("schema version: {SCHEMA_VERSION}");
+            }
+        }
+        Command::Ingest {
+            path,
+            dry_run,
+            no_convert,
+            write_md,
+            json,
+        } => {
+            let opts = IngestOptions {
+                root: path.unwrap_or_else(|| cfg.corpus_root.clone()),
+                dry_run,
+                convert: !no_convert || write_md,
+                write_md,
+            };
+            let report = ingest::ingest(&cfg, &opts)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+        }
+        Command::Find {
+            query,
+            all,
+            limit,
+            json,
+        } => {
+            let q = query.join(" ");
+            let hits = query::find(&cfg, &q, &FindOptions { all, limit })?;
+            if hits.is_empty() {
+                return Err(crate::error::not_found(format!(
+                    "no local work matches {q:?}"
+                )));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else {
+                if let Some(cov) = hits.first().and_then(|h| h.coverage) {
+                    println!("coverage: {:.1}%", cov * 100.0);
+                }
+                for hit in &hits {
+                    println!(
+                        "{} {}  {}  (score {:.2}, {})",
+                        hit.label(),
+                        hit.work_id,
+                        hit.title,
+                        hit.score,
+                        hit.match_reason
+                    );
+                    for path in &hit.paths {
+                        println!("    {}", path.display());
+                    }
+                }
+            }
+        }
+        Command::Get {
+            work_id,
+            pdf,
+            md,
+            note,
+            json,
+        } => {
+            let work = ingest::get_work(&cfg, &work_id)?
+                .ok_or_else(|| crate::error::not_found(format!("work {work_id} not found")))?;
+            let role = match (pdf, md, note) {
+                (true, false, false) => Some("pdf"),
+                (false, true, false) => Some("md"),
+                (false, false, true) => Some("note"),
+                (false, false, false) => None,
+                _ => {
+                    return Err(anyhow::Error::new(crate::error::ExitCodeErr::usage(
+                        "choose at most one of --pdf/--md/--note",
+                    )))
+                }
+            };
+            let paths = query::get_paths(&work, role);
+            if let Some(role) = role {
+                if paths.is_empty() {
+                    return Err(crate::error::not_found(format!(
+                        "work {work_id} has no {role} attachment"
+                    )));
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "work": work,
+                        "paths": paths,
+                    }))?
+                );
+            } else {
+                println!("{} {}  {}", work.label(), work.work_id, work.title);
+                if !work.authors.is_empty() {
+                    println!("  authors: {}", work.authors.join(", "));
+                }
+                if let Some(year) = work.year {
+                    println!("  year: {year}");
+                }
+                if let Some(doi) = &work.doi {
+                    println!("  doi: {doi}");
+                }
+                if let Some(arxiv) = &work.arxiv_id {
+                    println!("  arxiv: {arxiv}");
+                }
+                for f in &work.files {
+                    println!(
+                        "  {:<5} {}  ({}, {})",
+                        f.role,
+                        f.path.display(),
+                        f.text_status,
+                        &f.sha256[..12.min(f.sha256.len())]
+                    );
+                }
+            }
+        }
+        Command::Doctor { json } => {
+            let report = maintenance::doctor(&cfg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+        }
+        Command::Stats { json } => {
+            let report = maintenance::stats(&cfg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+        }
+        Command::Reindex {
+            semantic,
+            exact,
+            model_dir,
+            json,
+        } => {
+            let mut rebuilt: Vec<&str> = Vec::new();
+            let mut semantic_stats = None;
+            if semantic {
+                let stats = semantic::reindex(&cfg, model_dir.as_deref())?;
+                if json {
+                    semantic_stats = Some(stats);
+                } else {
+                    println!(
+                        "rebuilt semantic index: {} works, {} files, {} chunks, coverage {:.1}% ({} ms)",
+                        stats.works_indexed,
+                        stats.files_indexed,
+                        stats.chunks,
+                        stats.coverage * 100.0,
+                        stats.elapsed_ms
+                    );
+                }
+                rebuilt.push("semantic");
+            }
+            if exact || !semantic {
+                query::reindex_exact(&cfg)?;
+                if !json {
+                    println!("rebuilt exact/FTS index");
+                }
+                rebuilt.push("exact");
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "reindexed": rebuilt,
+                        "semantic": semantic_stats,
+                    }))?
+                );
+            }
+        }
+        Command::Link {
+            work_id,
+            doi,
+            arxiv,
+            aliases,
+            file,
+            json,
+        } => {
+            let work = maintenance::link(
+                &cfg,
+                &work_id,
+                &LinkOptions {
+                    doi,
+                    arxiv,
+                    aliases,
+                    file,
+                },
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&work)?);
+            } else {
+                println!("linked {}: {}", work.work_id, work.title);
+                if let Some(doi) = &work.doi {
+                    println!("  doi: {doi}");
+                }
+                if let Some(arxiv) = &work.arxiv_id {
+                    println!("  arxiv: {arxiv}");
+                }
+                for a in &work.aliases {
+                    println!("  alias[{}]: {}", a.kind, a.alias);
+                }
+            }
+        }
+        Command::Version { json } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "name": "paperlit",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "schema_version": SCHEMA_VERSION,
+                    }))?
+                );
+            } else {
+                println!(
+                    "paperlit {} (schema {})",
+                    env!("CARGO_PKG_VERSION"),
+                    SCHEMA_VERSION
+                );
+            }
+        }
+        Command::Search {
+            query,
+            limit,
+            model_dir,
+            json,
+        } => {
+            let q = query.join(" ");
+            let hits = semantic::search(&cfg, &q, &SearchOptions { limit, model_dir })?;
+            if hits.is_empty() {
+                return Err(crate::error::not_found(format!(
+                    "no semantic match for {q:?}"
+                )));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else {
+                if let Some(cov) = hits.first().and_then(|h| h.coverage) {
+                    println!("coverage: {:.1}%", cov * 100.0);
+                }
+                for hit in &hits {
+                    println!(
+                        "{} {}  {}  (score {:.2}, {})",
+                        hit.label(),
+                        hit.work_id,
+                        hit.title,
+                        hit.score,
+                        hit.match_reason
+                    );
+                    if let Some(snippet) = &hit.snippet {
+                        println!("    {snippet}");
+                    }
+                    for path in &hit.paths {
+                        println!("    {}", path.display());
+                    }
+                }
+            }
+        }
+        Command::Remote {
+            query,
+            source,
+            limit,
+            json,
+        } => {
+            let q = query.join(" ");
+            let results = remote::remote(
+                &q,
+                &RemoteOptions {
+                    strategy: source.clone(),
+                    limit,
+                    source: Some(source),
+                },
+            )?;
+            if results.is_empty() {
+                return Err(crate::error::not_found(format!(
+                    "no remote results for {q:?}"
+                )));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&results)?);
+            } else {
+                for r in &results {
+                    println!(
+                        "{} {}  {}  ({})",
+                        r.label,
+                        r.id,
+                        r.title,
+                        r.published.as_deref().unwrap_or("n.d.")
+                    );
+                    if let Some(doi) = &r.doi {
+                        println!("    doi: {doi}");
+                    }
+                    if let Some(arxiv) = &r.arxiv_id {
+                        println!("    arxiv: {arxiv}");
+                    }
+                    if let Some(abstract_text) = &r.abstract_text {
+                        println!("    {}", truncate(abstract_text, 360));
+                    }
+                    if let Some(url) = &r.url {
+                        println!("    {url}");
+                    }
+                }
+            }
+        }
+        Command::Promote {
+            remote_id,
+            curate,
+            json,
+        } => {
+            let work = remote::promote(&cfg, &remote_id, curate)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&work)?);
+            } else {
+                println!("{} {}  {}", work.label(), work.work_id, work.title);
+                println!("  origin: {}", work.origin);
+                println!("  status: {}", work.status);
+                for f in &work.files {
+                    println!("  {:<13} {}", f.role, f.path.display());
+                }
+            }
+        }
+        Command::Curate { work_id, json } => {
+            let work = remote::curate(&cfg, &work_id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&work)?);
+            } else {
+                println!("{} {}  {}", work.label(), work.work_id, work.title);
+                println!("  origin: {}", work.origin);
+                println!("  status: {}", work.status);
+            }
+        }
+        Command::ModelInfo { model_dir, json } => {
+            print_model_info(model_dir.as_deref(), json)?;
+        }
+        Command::Model { command } => match command {
+            ModelCommand::Info { model_dir, json } => {
+                let info = semantic::model_info(model_dir.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&info)?);
+                } else {
+                    println!("model: {} {}", info.model_id, info.version);
+                    println!("  dir: {}", info.dir.display());
+                    println!("  dim: {}  max_tokens: {}", info.dim, info.max_tokens);
+                    println!("  license: {}  source: {}", info.license, info.source);
+                    if let Some(sha) = &info.model_sha256 {
+                        println!("  model sha256: {sha}");
+                    }
+                    if let Some(sha) = &info.tokenizer_sha256 {
+                        println!("  tokenizer sha256: {sha}");
+                    }
+                    println!(
+                        "  onnxruntime: {}",
+                        info.ort_dylib
+                            .as_deref()
+                            .unwrap_or("ORT_DYLIB_PATH not set")
+                    );
+                    println!("  ok: {}", info.ok);
+                    for p in &info.problems {
+                        println!("  problem: {p}");
+                    }
+                }
+            }
+            ModelCommand::Fetch { .. } => {
+                return Err(unavailable(
+                    "`model fetch` downloads from the network and is deferred to M6;                      use the shared model dir or PAPERLIT_MODEL_DIR",
+                ));
+            }
+        },
+    }
+    Ok(())
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars().take(max_chars) {
+        out.push(c);
+    }
+    if s.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn print_model_info(model_dir: Option<&std::path::Path>, json: bool) -> Result<()> {
+    let info = semantic::model_info(model_dir)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+    } else {
+        println!("model: {} {}", info.model_id, info.version);
+        println!("  dir: {}", info.dir.display());
+        println!("  dim: {}  max_tokens: {}", info.dim, info.max_tokens);
+        println!("  license: {}  source: {}", info.license, info.source);
+        if let Some(sha) = &info.model_sha256 {
+            println!("  model sha256: {sha}");
+        }
+        if let Some(sha) = &info.tokenizer_sha256 {
+            println!("  tokenizer sha256: {sha}");
+        }
+        println!(
+            "  onnxruntime: {}",
+            info.ort_dylib
+                .as_deref()
+                .unwrap_or("ORT_DYLIB_PATH not set")
+        );
+        println!("  ok: {}", info.ok);
+        for p in &info.problems {
+            println!("  problem: {p}");
+        }
+    }
+    Ok(())
+}
