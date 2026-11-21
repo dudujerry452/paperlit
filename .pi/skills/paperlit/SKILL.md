@@ -1,0 +1,122 @@
+---
+name: paperlit
+description: 本地文献优先检索契约。回答任何论文/文献问题前，先运行 `paperlit find`（精确）和/或 `paperlit search`（语义）查本地；本地明确没有才用 `paperlit remote`，远端结果必须标 `[REMOTE]`；绝不自动 promote。适用于论文查找、概念/跨语言检索、定位本地 PDF 与笔记、判断某篇论文是否已在本地库。
+license: MIT
+compatibility: 需要 ~/paperlit。M6 前用 ~/paperlit/bin/paperlit；语义 search 需要 `nix develop` 提供的 ONNX Runtime 与模型目录。
+---
+
+# paperlit — 本地优先文献检索
+
+这是契约，不是搜索引擎。只要问题涉及论文、文献、PDF、笔记或“有没有这篇”，先按本文件执行。
+
+## 0. 命令入口
+
+```sh
+PL="$HOME/paperlit/bin/paperlit"
+```
+
+- `find` / `get` / `remote` / `promote` / `curate` 可直接用 `$PL`。
+- `search` / `reindex --semantic` 需要 ONNX Runtime；在本机用：
+
+```sh
+cd "$HOME/paperlit"
+nix develop --command "$PL" search "<问题>" --json
+```
+
+不要直接调用 `orx discover` 或 `orx paper`。远端统一走 `paperlit remote`。
+
+## 1. 先精确查询
+
+```sh
+"$PL" find "<标题 / 作者 / 别名 / DOI / arXiv / 文件名>" --json
+```
+
+- 命中：带 `match_reason`，继续第 3 步。
+- 退出码 `3`：本地没有精确结果，继续第 2 步。
+- 退出码 `4`：catalog 未初始化；明确报告，不要假装查过。
+
+## 2. 概念/跨语言问题，再查本地语义
+
+```sh
+nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --json
+```
+
+- 中文 query 可以命中英文文献；返回 `coverage` 与 `match_reason=semantic(...)`。
+- 退出码 `4`：语义索引/模型不可用。明确说“本地语义索引不可用”，退回 `find`；不要静默假装成功。
+- 退出码 `3`：本地语义没有结果，继续第 4 步。
+
+`search` 只索引 `curated` 本地内容；`remote-cache` 不在本地索引中。
+
+## 3. 读本地文件并标注来源
+
+```sh
+"$PL" get <work_id> --md --json     # 或 --pdf / --note
+```
+
+读取返回的本地路径，引用时保留：
+
+```text
+[LOCAL·curated]  guo2019fgf  Fractional Gaussian Fields...  (md/guo19-...md)
+[LOCAL·promoted] zhao2026ngt Non-Gaussian transport...      (origin=remote:alphaxiv:...)
+[LOCAL·note]     —           FGF reading notes              (notes/guo2019fgf.md)
+```
+
+回答中至少保留 `work_id`、`source`、`status`、`origin`、`coverage`（语义结果）和本地路径。
+摘要/引用必须来自返回的 `snippet` 或你实际读到的文件，不要编造标题、作者、年份。
+
+## 4. 本地明确没有，才走远端
+
+先说清楚“本地没有”，然后：
+
+```sh
+"$PL" remote "<query>" --json
+```
+
+- 结果必须带 `[REMOTE·<source>]`，例如 `[REMOTE·alphaxiv]`。
+- 绝不能把远端结果说成本地精选。
+- 退出码 `3`：远端无结果；`5`：网络/请求失败。两者必须区分。
+- 远端结果默认只读，不写入 catalog。
+
+## 5. promote/curate 只能由用户显式要求
+
+禁止自动 promote，禁止因为“结果看起来相关”就入库。
+
+```sh
+"$PL" promote <source:id> --json            # status=remote-cache
+"$PL" promote <source:id> --curate --json   # 用户明确要求直接 curated
+"$PL" curate <work_id> --json               # remote-cache -> curated
+```
+
+- `origin` 永远保留 `remote:<source>:<id>`，curate 也不改写。
+- promote 后标签是 `[LOCAL·promoted]`，不是 `[LOCAL·curated]`。
+- 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`。
+
+## 6. 输出契约
+
+每个结论都要能追溯：
+
+- 本地：`[LOCAL·curated]` / `[LOCAL·promoted]` / `[LOCAL·note]` + `work_id` + 路径。
+- 远端：`[REMOTE·<source>]` + `id`，并说明“未入库”。
+- 语义：带 `coverage`；如果 coverage 低于 100%，说明有 work 未被索引（例如 `low_quality`）。
+- 没有结果就说没有；不要用一个相似标题冒充目标论文。
+- 不要直接调用 `orx`；不要自动 promote；不要把 remote-cache 说成本地。
+
+## 7. 示例决策
+
+```text
+“找 Seyb 2024 那篇”
+  → find seyb24 --json                  → [LOCAL·curated] seyb2024mpm
+
+“哪篇讲了 one-point scale independence？”
+  → search "one-point scale independence" → Davis 2004
+
+“用中文问 fractional Gaussian fields”
+  → search "相关介质的分数高斯场"          → 命中 Guo 2019（注意 coverage/排名）
+
+“本地有没有这篇：<某远端标题>？”
+  → find ...（3）→ search ...（3）→ 明说本地没有
+  → remote "..." --json                 → [REMOTE·alphaxiv] ...（未入库）
+
+“把这篇远端论文收进本地库”
+  → 用户明确要求后才 promote / curate
+```
