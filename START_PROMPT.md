@@ -1,0 +1,83 @@
+# paperlit — 新对话启动提示词
+
+你在继续一个已经完成需求与 spike 的项目：**paperlit**。
+
+工作目录：`~/paperlit`
+
+先读这两份文档，再动手：
+
+1. `~/paperlit/REQUIREMENTS.md` — v0.6，唯一需求来源。
+2. `~/paperlit/spike/SPIKE.md` — M2 已完成证据；**不要重做 spike**。
+
+## 项目目标
+
+一个本地优先的文献资产管理器，核心是四项：
+
+1. **精确查询**：标题/作者/别名/DOI/arXiv/文件名，本地、确定性。
+2. **语义查询**：按意思搜本地全文与笔记，中文 query 能命中英文文献。
+3. **远端检索**：只由 `orx` 执行；`paperlit` 只调用、解析、标记 `[REMOTE]`。
+4. **资产与来源管理**：`work_id` 统一 PDF/文本/笔记；区分 `curated` 与 `remote-cache`；显式 `promote`。
+
+最终还要提供一个 `paperlit` skill，强制 agent 本地优先。
+
+## 已锁定的决定（不要重新讨论）
+
+- Rust 主程序；Nix 从源码构建，后续 vendor 进主 flake。
+- 文档转换：使用已 vendor 的 MarkItDown v0.1.4（`vendor/markitdown`）；PDF 已 patch 出 `## Page N`；**不要用 pymupdf4llm**。
+- 语义模型：预构建 **ONNX fp16**（`Xenova/multilingual-e5-small`），ONNX Runtime 推理。
+- **不要使用 llama.cpp、GGUF、torch/transformers，也不要做构建期模型转换。**
+- 模型目录包含 `model.onnx`、`tokenizer.json`、`model.json`、`LICENSE`；hash 见 `REQUIREMENTS.md` 第 8.2 节。
+- 数据目录：`$XDG_DATA_HOME/paperlit`；语料 `~/papers` 默认只读，不移动、不删除。
+- 本地语义索引只含 `curated`；远端结果不进入本地索引。
+- 不自动 promote；promote 必须显式。
+
+## 当前进度
+
+- M0 需求：完成（v0.6）。
+- M2 模型/文档转换 spike：完成（见 `spike/SPIKE.md`）。
+- M1 骨架 + catalog + 精确查询：**完成**。
+- M3 PDF→Markdown + chunk + ONNX 语义查询：**完成**。
+  - `nix develop` 开发环境与 `flake.nix`、`flake.lock` 已就绪。
+  - 模型目录：`~/shared/paperlit/models/multilingual-e5-small/2026-11-21/`。
+  - 真实语料：25 PDF / 17 md → 26 works、51 files、1800 chunks、coverage 25/26。
+- M4 远端/来源/promote/curate：**完成**。
+  - `remote` 只读、`[REMOTE]` 标签；`promote`/`curate` 写 events，origin 不变。
+  - 真实 orx 验证通过；离线 fake-orx 集成测试覆盖失败/空结果。
+- M5 skill + orx/pi 集成：**完成**。
+  - `.pi/skills/paperlit/SKILL.md`、`AGENTS.md`、`bin/paperlit`。
+  - 已通过 `orx skills add` 注册；pi 可在 `~/paperlit` 下自动发现。
+- M6 flake package / model 分发：部分（devShell 已有）。
+
+## 你现在要做的是 M6
+
+只做以下内容：
+
+- `flake.nix` 增加 `packages.<system>.paperlit` 与 `packages.default`。
+- 用 `rustPlatform.buildRustPackage` + `cargoLock` + `vendorHash` 从源码构建。
+- 构建期 `fetchurl` 下载 ONNX fp16 与 tokenizer，校验 SHA-256，安装到
+  `$out/share/paperlit/models/multilingual-e5-small/<version>/`。
+- wrapper 注入 `PAPERLIT_MODEL_DIR`、`PAPERLIT_PDF2MD`、`ORT_DYLIB_PATH`；
+  不硬编码用户 home。
+- 文档转换：vendored MarkItDown + pdfminer.six 由 Nix 打包，不联网、不 pip。
+- `checks.<system>.paperlit` 运行离线测试（至少 exact；语义测试可依赖模型）。
+- `nix build .#paperlit` 可复现；`ldd` 无意外动态依赖。
+- 记录 closure 体积与构建时间。
+
+**不要**在 M6 改远端/语义架构。
+
+## M6 验收
+
+- `nix build .#paperlit` 成功；从源码构建，不使用预编译 paperlit。
+- 构建期下载并校验 ONNX/tokenizer SHA-256。
+- 运行时 `model-info` 指向 store；`PAPERLIT_MODEL_DIR` 可覆盖。
+- 断网运行 `find/search` 正常。
+- wrapper 不硬编码用户 home；文档转换 helper 由 Nix 提供。
+- `checks` 可运行；测试通过，变更摘要清晰。
+
+## 工作方式
+
+- 先读文档和现有目录，复述计划，再动手。
+- 不修改 `~/papers`；不删除 `spike/` 证据。
+- 每步可验证；给出变更摘要和测试命令。
+- 遇到与需求书冲突的地方，先问，不自行改架构。
+- 用中文交流，回答尽量简洁。

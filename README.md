@@ -1,0 +1,222 @@
+# paperlit — M5
+
+本地优先的文献资产管理器。已完成：
+
+- **M1**：catalog + 精确查询
+- **M3**：PDF→Markdown + 分块 + ONNX 语义检索
+- **M4**：远端检索（orx）+ promote/curate + 来源审计
+- **M5**：`paperlit` skill + 项目级 local-first 契约
+
+完整 Nix package / 模型分发（M6）尚未实现。
+
+唯一需求来源：`REQUIREMENTS.md`。模型与文档转换 spike 证据：`spike/SPIKE.md`。
+
+## 环境
+
+```sh
+cd ~/paperlit
+nix develop
+```
+
+devShell 提供：
+
+- Rust 1.93、cargo、clippy、rustfmt、gcc
+- `onnxruntime` 1.23（`ORT_DYLIB_PATH`）
+- Python 3 + vendored MarkItDown 所需依赖（pdfminer.six、magika、bs4 等）
+- `PAPERLIT_PDF2MD=.../scripts/pdf2md.py`
+
+常用命令：
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+> `flake.lock` 当前把 nixpkgs 固定到本机 Nix store 中已有的
+> `nixos-unstable` 快照（此环境访问 GitHub archive 超时）。网络可用时可在
+> flake 里改回 `github:NixOS/nixpkgs/nixos-unstable` 并 `nix flake update`。
+
+## 数据与模型
+
+| 内容 | 路径 |
+|---|---|
+| catalog + FTS + chunks | `$PAPERLIT_DATA/catalog.db` |
+| 默认数据目录 | `$XDG_DATA_HOME/paperlit`，否则 `~/.local/share/paperlit` |
+| 派生 Markdown | `$PAPERLIT_DATA/text/<work_id>/*.md` |
+| 默认语料根 | `$PAPERLIT_ROOT`，否则 `~/papers` |
+| 模型 | `~/shared/paperlit/models/multilingual-e5-small/2026-11-21/` |
+| 模型覆盖 | `PAPERLIT_MODEL_DIR` 或 `--model-dir` |
+
+模型目录包含 `model.onnx`（fp16，225 MB）、`tokenizer.json`、`model.json`、
+`LICENSE`。`model-info` 会校验两个大文件的 SHA-256。
+
+`~/papers` 只读：ingest 不移动、不删除、不改写原文件。
+
+## 目录发现规则
+
+- `<root>/pdf/**` → 只收 `.pdf`（递归）
+- `<root>/md/**` → `.md` 全文
+- `<root>/notes/**`、`<root>/inbox/**` → `.md` 笔记
+- 忽略隐藏目录、`.git`、`target/`、`vendor/`，以及根目录的 `gptex/` 研究日志
+
+`pdf/gptex/*.md` 这类“PDF 旁边的派生 md”不计入 `md/`，由 M3 转换流程生成。
+
+## 命令
+
+```text
+paperlit init [--json]
+paperlit ingest [PATH] [--dry-run] [--no-convert] [--write-md] [--json]
+
+paperlit find <query> [--all] [--limit N] [--json]
+paperlit get <work_id> [--pdf|--md|--note] [--json]
+
+paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed]
+                        [--limit N] [--json]
+paperlit promote <remote-id> [--curate] [--json]
+paperlit curate <work_id> [--json]
+
+paperlit search <query> [--limit N] [--model-dir DIR] [--json]
+paperlit reindex [--exact] [--semantic] [--model-dir DIR] [--json]
+paperlit model-info [--model-dir DIR] [--json]
+
+paperlit doctor [--json]
+paperlit stats [--json]
+paperlit link <work_id> --doi/--arxiv/--alias/--file ... [--json]
+paperlit version [--json]
+```
+
+未实现：`model fetch`（需要网络，M6）。`reindex --semantic` 在模型/索引
+缺失时显式失败。
+
+退出码：`0` 成功、`1` 通用、`2` 用法、`3` 未找到、`4` 索引/模型/功能不可用、`5` 远端/网络。
+
+## PDF → Markdown
+
+- 使用 `vendor/markitdown` v0.1.4，PDF converter 已 patch 出 `## Page N` 标记。
+- 默认把派生文本写入 `$PAPERLIT_DATA/text/<work_id>/`，不污染语料目录。
+- `--write-md` 显式写入 `<root>/md/<stem>.md`，且绝不覆盖已有文件。
+- `--no-convert` 只做 catalog；已有派生文本仍会挂到 work。
+- 提取失败只记录 problem，不破坏 PDF/已有 md。
+- 文字过少的扫描版标记 `low_quality`（v1 不做 OCR）。
+
+真实语料上 9 个缺文本 PDF 全部转换；`lagae11-filtering-solid-gabor.pdf`
+仅 28 个非空白字符，被标为 `low_quality`。
+
+## Skill 与 local-first 契约
+
+| 文件 | 作用 |
+|---|---|
+| `.pi/skills/paperlit/SKILL.md` | `paperlit` skill；本地优先流程、来源标签、禁止自动 promote |
+| `AGENTS.md` | 项目级硬规则；任何 agent 都必须遵守 |
+| `bin/paperlit` | 稳定开发入口，自动选择 release/debug 二进制 |
+| `tests/skill.rs` | skill frontmatter/契约/wrapper 测试 |
+
+安装：
+
+```sh
+# OpenResearch（已验证，写入 ~/.local/share/openresearch/user-skills/global/paperlit）
+orx skills add ~/paperlit/.pi/skills/paperlit/SKILL.md --no-telemetry
+
+# pi：在 ~/paperlit 下自动发现 .pi/skills/paperlit/
+# 全局安装（可选）：
+mkdir -p ~/.agents/skills
+ln -sfn ~/paperlit/.pi/skills/paperlit ~/.agents/skills/paperlit
+```
+
+Skill 的核心规则：
+
+1. 先 `paperlit find`，概念问题再 `paperlit search`。
+2. 本地明确没有，才 `paperlit remote`；远端必须 `[REMOTE·<source>]`。
+3. 不直接调用 `orx discover` / `orx paper`。
+4. 不自动 `promote` / `curate` / `ingest` / `reindex`。
+5. 保留 `source`、`status`、`origin`、`coverage` 与本地路径。
+6. 不把 remote-cache 说成本地精选。
+
+开发期入口：
+
+```sh
+~/paperlit/bin/paperlit find seyb24
+cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point scale independence"
+```
+
+## 远端、来源与 promote
+
+- `orx` 是唯一联网组件；`paperlit remote` 只调用 `orx discover` / `orx paper` 并解析结果。
+- 查询型输入走 `orx discover <strategy>`；DOI / arXiv / OpenAlex / PMID 型输入走 `orx paper`。
+- `remote` **只读**：不建数据目录、不写 catalog。结果强制带 `[REMOTE·<source>]`。
+- 网络/命令失败退出码 `5`；空结果退出码 `3`。
+- `promote <remote-id>` 是唯一入库通道：
+  - 拉取 `orx paper`，写入 `$PAPERLIT_DATA/remote/<source>/<id>.md`
+  - work `status=remote-cache`，`origin=remote:<source>:<id>`（不可改写）
+  - 写 `events(action=promote)`
+- `promote --curate` / `curate <work_id>` 显式转 `curated`；`origin` 保留。
+- `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
+- 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。
+- 测试可用 `PAPERLIT_ORX=<fake-script>` 注入离线 orx。
+
+## 语义索引
+
+- 模型：`multilingual-e5-small` fp16 ONNX，384 维，512 tokens。
+- 推理：Rust `ort`（load-dynamic，ORT 1.23）+ `tokenizers`。
+- 前缀：passage 用 `passage: `，query 用 `query: `；masked mean pooling + L2。
+- chunk：400 tokens，重叠 64，最大 500；保留 `page`、`char_start/end`。
+- 只索引 `curated` 且 `text_status=available` 的文件；`low_quality` 和远端不索引。
+- 向量存 `chunks` 表 BLOB（float32），v1 暴力余弦；同 work 多 chunk 取最高分。
+- 索引记录 model_id / model_sha256 / dim / chunk_config / schema_version。
+- `search` 返回 `coverage`；`stats` 显示覆盖率和 chunk 数。
+
+## 当前语料结果
+
+```sh
+export PAPERLIT_DATA=$(mktemp -d)
+paperlit init
+paperlit ingest ~/papers          # 9 次 PDF 转换，约 26s
+paperlit reindex --semantic       # 1800 chunks，约 130s
+```
+
+- 25 PDF、17 md
+- 26 works = 24 paper + 2 note
+- 51 files = 25 pdf + 26 md（17 原始 md + 9 派生 md）
+- 1 组重复哈希：`pdf/donsplat.pdf` 与 `pdf/gptex/donsplat.pdf`
+- `missing_text=0`；`low_quality=2`（同一篇的 pdf + md）
+- `coverage = 25/26 = 96.2%`（低的那个是 `lagae2011fsg`）
+- `doctor`：duplicate_hash=1、alias_conflict=2（`zhou26` 被两篇共享）、errors=0
+- `model-info`：model/tokenizer SHA-256 与 manifest 一致
+- 真实 promote 示例：`alphaxiv:2610.40113` → `zhao2026ngt`，
+  `remote-cache` → `curated`，`origin=remote:alphaxiv:2610.40113` 始终不变
+
+验收查询：
+
+```sh
+paperlit find seyb24
+paperlit find "Guo 2019 fractional"
+paperlit find 10.1145/3306346.3323031
+paperlit find does-not-exist          # exit 3
+
+paperlit search "one-point scale independence"      # Davis 2004 top-1
+paperlit search "fractional Gaussian fields spatially correlated media"  # Guo top-1
+paperlit search "相关介质的分数高斯场"                # Guo 在默认 limit 20 内（rank 13）
+
+# 远端（真实 orx）
+paperlit remote "fractional Gaussian fields" --limit 2
+paperlit promote alphaxiv:2610.40113
+paperlit find "Non-Gaussian transport" --all          # [REMOTE·alphaxiv]
+paperlit curate zhao2026ngt
+paperlit find "Non-Gaussian transport"                # [LOCAL·promoted]
+```
+
+中文 query 会被语料里的中文翻译/笔记（Seyb、Xu、Heat Kernel、GPIS 笔记）
+强烈吸引；这是 e5-small 在这种高度重叠语料上的已知弱点。英文 query 与
+spike 的结论一致。
+
+## M3 边界
+
+- `model fetch` 需要网络，留到 M6；当前使用共享目录或 `PAPERLIT_MODEL_DIR`。
+- 语义索引存在 `catalog.db` 的 `chunks` 表（REQUIREMENTS 第 9 节），
+  没有单独的 `index.db`。
+- `low_quality` 文本不进入语义索引。
+- 未实现：完整 Nix package、模型分发、`model fetch`。
+- 远端报告写入 `remote-report` role；`curate` 后由 `reindex --semantic`
+  纳入语义索引（`reindex` 需显式运行）。
