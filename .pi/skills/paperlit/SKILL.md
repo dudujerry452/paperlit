@@ -2,7 +2,7 @@
 name: paperlit
 description: 本地文献优先检索契约。回答任何论文/文献问题前，先运行 `paperlit find`（精确）和/或 `paperlit search`（语义）查本地；本地明确没有才用 `paperlit remote`，远端结果必须标 `[REMOTE]`；绝不自动 promote。适用于论文查找、概念/跨语言检索、定位本地 PDF 与笔记、判断某篇论文是否已在本地库。
 license: MIT
-compatibility: 需要 ~/paperlit。M6 前用 ~/paperlit/bin/paperlit；语义 search 需要 `nix develop` 提供的 ONNX Runtime 与模型目录。
+compatibility: 需要 paperlit CLI。Nix 安装版在 PATH 上并自带模型与 ONNX Runtime；开发版用 ~/paperlit/bin/paperlit，语义命令需要 nix develop。
 ---
 
 # paperlit — 本地优先文献检索
