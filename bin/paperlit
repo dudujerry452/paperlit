@@ -2,12 +2,15 @@
 # Stable dev entry point for the paperlit binary.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-BIN="$ROOT/target/release/paperlit"
-if [ ! -x "$BIN" ]; then
-  BIN="$ROOT/target/debug/paperlit"
-fi
-if [ ! -x "$BIN" ]; then
-  echo "paperlit binary not built; run: cd $ROOT && nix develop --command cargo build" >&2
-  exit 1
-fi
-exec "$BIN" "$@"
+for BIN in \
+  "$ROOT/target/release/paperlit" \
+  "$ROOT/target/debug/paperlit" \
+  "$ROOT"/target/*/release/paperlit \
+  "$ROOT"/target/*/debug/paperlit
+do
+  if [ -x "$BIN" ]; then
+    exec "$BIN" "$@"
+  fi
+done
+echo "paperlit binary not built; run: cd $ROOT && nix develop --command cargo build" >&2
+exit 1
