@@ -245,6 +245,14 @@ fn normalize_query(query: &str) -> String {
 pub fn get_paths(work: &Work, role: Option<&str>) -> Vec<std::path::PathBuf> {
     match role {
         None => work.files.iter().map(|f| f.path.clone()).collect(),
+        // A promoted remote report is Markdown too; keep `get --md` usable for
+        // both local full text and remote-cache reports.
+        Some("md") => work
+            .files
+            .iter()
+            .filter(|f| f.role == "md" || f.role == "remote-report")
+            .map(|f| f.path.clone())
+            .collect(),
         Some(role) => work
             .files
             .iter()

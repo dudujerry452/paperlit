@@ -596,6 +596,11 @@ fn promote_then_curate_preserves_origin_and_labels() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("[REMOTE·alphaxiv]"));
 
+    // Promoted remote reports are Markdown and must be readable with --md.
+    let out = run_ok(&data, &["get", &work_id, "--md", "--json"]);
+    let got = json(&out);
+    assert!(got["paths"][0].as_str().unwrap().ends_with("2610.40113.md"));
+
     let out = run_ok(&data, &["curate", &work_id, "--json"]);
     let work = json(&out);
     assert_eq!(work["status"], "curated");
