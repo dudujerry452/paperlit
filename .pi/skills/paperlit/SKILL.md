@@ -15,7 +15,7 @@ compatibility: 需要 ~/paperlit。M6 前用 ~/paperlit/bin/paperlit；语义 se
 PL="$HOME/paperlit/bin/paperlit"
 ```
 
-- `find` / `get` / `remote` / `promote` / `curate` 可直接用 `$PL`。
+- `find` / `read` / `get` / `remote` / `promote` / `curate` 可直接用 `$PL`。
 - `search` / `reindex --semantic` 需要 ONNX Runtime；在本机用：
 
 ```sh
@@ -47,13 +47,29 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 
 `search` 只索引 `curated` 本地内容；`remote-cache` 不在本地索引中。
 
-## 3. 读本地文件并标注来源
+## 3. 读 Markdown（热路径）
+
+`paperlit read` 是默认入口：接受 work_id、标题、别名、DOI、arXiv 或文件名。
 
 ```sh
-"$PL" get <work_id> --md --json     # 或 --pdf / --note
+"$PL" read "<work_id / 标题 / 别名 / DOI / 文件名>" --path
+"$PL" read "<...>"            # 直接打印内容
 ```
 
-读取返回的本地路径，引用时保留：
+- `--path` 只输出 Markdown 路径，适合 agent 接着用 read 工具打开。
+- 默认优先全文（`md` / `remote-report`）；只有 `--note` 才读笔记。
+- 如果 work 只有笔记、没有全文，`read` 会自动回退到笔记。
+- 笔记本身也是 curated work，会被 `find` / `read` 匹配；标题/别名叫 “Heat Kernel Textures” 的笔记可以直接 `read` 到。
+- 有全文又有笔记的论文：默认读全文，`--note` 读笔记。
+- `remote-cache`：直接用 work_id 可以读；用标题查要加 `--all`（默认仍是 curated-first）。
+
+需要文件元数据（pdf/md/note 全部路径）时才用：
+
+```sh
+"$PL" get <work_id> --json
+```
+
+引用时保留：
 
 ```text
 [LOCAL·curated]  guo2019fgf  Fractional Gaussian Fields...  (md/guo19-...md)

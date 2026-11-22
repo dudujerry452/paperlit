@@ -6,6 +6,7 @@
 - **M3**：PDF→Markdown + 分块 + ONNX 语义检索
 - **M4**：远端检索（orx）+ promote/curate + 来源审计
 - **M5**：`paperlit` skill + 项目级 local-first 契约
+- 热路径：`paperlit read "<query>" --path`
 
 完整 Nix package / 模型分发（M6）尚未实现。
 
@@ -70,6 +71,7 @@ paperlit init [--json]
 paperlit ingest [PATH] [--dry-run] [--no-convert] [--write-md] [--json]
 
 paperlit find <query> [--all] [--limit N] [--json]
+paperlit read <query> [--path|--note|--all] [--json]
 paperlit get <work_id> [--pdf|--md|--note] [--json]
 
 paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed]
@@ -91,6 +93,24 @@ paperlit version [--json]
 缺失时显式失败。
 
 退出码：`0` 成功、`1` 通用、`2` 用法、`3` 未找到、`4` 索引/模型/功能不可用、`5` 远端/网络。
+
+## 热路径：读 Markdown
+
+```sh
+bin/paperlit read seyb24 --path
+bin/paperlit read "Guo 2019 fractional"              # 直接打印
+bin/paperlit read zhao2026ngt --path                 # remote-cache 也可直接读
+bin/paperlit read "Heat Kernel Textures" --path      # note-only work 自动读笔记
+bin/paperlit read "Guo 2019 fractional" --note       # 显式要笔记；没有则退出 3
+```
+
+规则：
+
+- 默认优先全文 `md` / `remote-report`；note-only work 自动回退到笔记。
+- `--note` 只读笔记；论文没有笔记时退出码 3。
+- 默认 curated-first；`remote-cache` 用 work_id 直接读，按标题查需 `--all`。
+- `--path` 输出干净路径，适合 AI 的 `read` 工具；不加则打印内容（header 走 stderr）。
+- 需要全部附件路径/元数据时再用 `get`。
 
 ## PDF → Markdown
 

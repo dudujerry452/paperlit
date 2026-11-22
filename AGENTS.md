@@ -3,6 +3,7 @@
 本项目的 agent 必须遵守 `REQUIREMENTS.md` 与 `.pi/skills/paperlit/SKILL.md`。
 
 - 任何文献问题先查本地：`bin/paperlit find ...`，概念问题用 `nix develop --command bin/paperlit search ...`。
+- 读 Markdown 用 `bin/paperlit read "<query>" --path`（agent 热路径）；直接看内容用 `bin/paperlit read "<query>"`。
 - 本地明确没有，才允许 `bin/paperlit remote ...`；远端结果必须标 `[REMOTE·<source>]`。
 - 禁止直接调用 `orx discover` / `orx paper`；`orx` 只由 `paperlit remote` 封装。
 - 禁止自动 `promote` / `curate` / `ingest` / `reindex`；只有用户明确要求才执行。

@@ -37,6 +37,7 @@ fn skill_encodes_local_first_contract() {
     for needle in [
         "paperlit find",
         "paperlit search",
+        "paperlit read",
         "paperlit remote",
         "promote",
         "curate",
@@ -50,6 +51,8 @@ fn skill_encodes_local_first_contract() {
         "coverage",
         "不要直接调用 `orx discover`",
         "禁止自动 promote",
+        "--path",
+        "--note",
     ] {
         assert!(
             SKILL.contains(needle),
