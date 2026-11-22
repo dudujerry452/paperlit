@@ -9,6 +9,7 @@ use crate::error::unavailable;
 use crate::ingest::{self, IngestOptions};
 use crate::maintenance::{self, LinkOptions};
 use crate::query::{self, FindOptions};
+use crate::read::{self, ReadOptions};
 use crate::remote::{self, RemoteOptions};
 use crate::schema::SCHEMA_VERSION;
 use crate::semantic::{self, SearchOptions};
@@ -57,6 +58,22 @@ pub enum Command {
         all: bool,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read a work's Markdown directly (hot path).
+    Read {
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Print only the Markdown path(s), one per line.
+        #[arg(long)]
+        path: bool,
+        /// Read notes instead of full text.
+        #[arg(long)]
+        note: bool,
+        /// Also resolve remote-cache works.
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -248,6 +265,59 @@ pub fn run(cli: Cli) -> Result<()> {
                     for path in &hit.paths {
                         println!("    {}", path.display());
                     }
+                }
+            }
+        }
+        Command::Read {
+            query,
+            path,
+            note,
+            all,
+            json,
+        } => {
+            let q = query.join(" ");
+            let result = read::read(
+                &cfg,
+                &q,
+                &ReadOptions {
+                    path_only: path,
+                    note,
+                    all,
+                },
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "work_id": result.work.work_id,
+                        "title": result.work.title,
+                        "status": result.work.status,
+                        "origin": result.work.origin,
+                        "source": result.work.source(),
+                        "role": result.role,
+                        "path": result.path,
+                        "paths": result.paths,
+                        "text": result.text,
+                    }))?
+                );
+            } else if path {
+                let mut out = String::new();
+                for p in &result.paths {
+                    out.push_str(&p.display().to_string());
+                    out.push('\n');
+                }
+                write_stdout(out.as_bytes())?;
+            } else {
+                eprintln!(
+                    "{} {}  {}",
+                    result.work.label(),
+                    result.work.work_id,
+                    result.work.title
+                );
+                eprintln!("path: {}", result.path.display());
+                write_stdout(result.text.as_bytes())?;
+                if !result.text.ends_with('\n') {
+                    write_stdout(b"\n")?;
                 }
             }
         }
@@ -569,6 +639,15 @@ pub fn run(cli: Cli) -> Result<()> {
         },
     }
     Ok(())
+}
+
+fn write_stdout(bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    match std::io::stdout().write_all(bytes) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {

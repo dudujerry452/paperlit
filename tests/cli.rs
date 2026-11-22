@@ -601,6 +601,17 @@ fn promote_then_curate_preserves_origin_and_labels() {
     let got = json(&out);
     assert!(got["paths"][0].as_str().unwrap().ends_with("2610.40113.md"));
 
+    // Hot path: promoted remote report is readable directly.
+    let out = run_ok(&data, &["read", &work_id, "--path"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2610.40113.md"));
+    let out = run_ok(&data, &["read", &work_id, "--json"]);
+    assert_eq!(json(&out)["role"], "remote-report");
+    // Default resolution stays curated-first; --all sees remote-cache.
+    let out = run(&data, &["read", "Remote FGF Paper", "--path"]);
+    assert_eq!(out.status.code(), Some(3));
+    let out = run_ok(&data, &["read", "Remote FGF Paper", "--all", "--path"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2610.40113.md"));
+
     let out = run_ok(&data, &["curate", &work_id, "--json"]);
     let work = json(&out);
     assert_eq!(work["status"], "curated");
@@ -651,4 +662,37 @@ fn promote_curate_flag_and_failure() {
     let out = run(&data, &["find", "Remote FGF Paper", "--all"]);
     // Only the openalex work exists; the failed promote wrote nothing.
     assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn read_hot_path_resolves_markdown_and_notes() {
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+
+    // work_id / title / FTS query -> full text path
+    let out = run_ok(&data, &["read", "seyb24", "--path"]);
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(path.ends_with(".md"));
+    assert!(path.contains("From microfacets"));
+
+    let out = run_ok(&data, &["read", "Guo 2019 fractional", "--json"]);
+    let read = json(&out);
+    assert_eq!(read["work_id"], "guo2019fgf");
+    assert_eq!(read["role"], "md");
+    assert!(read["text"]
+        .as_str()
+        .unwrap()
+        .contains("Fractional Gaussian"));
+
+    // note-only work: default falls back to the note
+    let out = run_ok(&data, &["read", "FGF reading", "--json"]);
+    let read = json(&out);
+    assert_eq!(read["role"], "note");
+    assert!(read["text"].as_str().unwrap().contains("A note."));
+
+    // explicit --note on a paper without notes is a clear not-found
+    let out = run(&data, &["read", "Guo 2019 fractional", "--note"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("has no note"));
 }

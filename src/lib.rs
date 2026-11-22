@@ -15,6 +15,7 @@ pub mod maintenance;
 pub mod metadata;
 pub mod model;
 pub mod query;
+pub mod read;
 pub mod remote;
 pub mod schema;
 pub mod semantic;
