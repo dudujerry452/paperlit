@@ -12,16 +12,21 @@ compatibility: 需要 ~/paperlit。M6 前用 ~/paperlit/bin/paperlit；语义 se
 ## 0. 命令入口
 
 ```sh
-PL="$HOME/paperlit/bin/paperlit"
+if command -v paperlit >/dev/null 2>&1; then
+  PL=paperlit                    # Nix 安装版；wrapper 已注入模型/ORT
+else
+  PL="$HOME/paperlit/bin/paperlit"   # 开发版
+fi
 ```
 
 - `find` / `read` / `get` / `remote` / `promote` / `curate` 可直接用 `$PL`。
-- `search` / `reindex --semantic` 需要 ONNX Runtime；在本机用：
-
-```sh
-cd "$HOME/paperlit"
-nix develop --command "$PL" search "<问题>" --json
-```
+- `search` / `reindex --semantic` 需要 ONNX Runtime：
+  - Nix 安装版直接运行 `"$PL" search ...`（wrapper 已设置 `ORT_DYLIB_PATH`）。
+  - 开发版若提示 `ORT_DYLIB_PATH`，用：
+    ```sh
+    cd "$HOME/paperlit"
+    nix develop --command "$PL" search "<问题>" --json
+    ```
 
 不要直接调用 `orx discover` 或 `orx paper`。远端统一走 `paperlit remote`。
 
