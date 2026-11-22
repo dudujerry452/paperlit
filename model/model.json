@@ -1,0 +1,23 @@
+{
+  "model_id": "multilingual-e5-small",
+  "version": "2026-11-21",
+  "dim": 384,
+  "max_tokens": 512,
+  "pooling": "mean",
+  "normalize": true,
+  "query_prefix": "query: ",
+  "passage_prefix": "passage: ",
+  "license": "MIT",
+  "source": "Xenova/multilingual-e5-small",
+  "hf_revision": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+  "files": [
+    {
+      "name": "model.onnx",
+      "sha256": "0e0fe349c99ea21c6f3aa273af21f7fb753c1e1174ef1647032029c2be3251c3"
+    },
+    {
+      "name": "tokenizer.json",
+      "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+    }
+  ]
+}
