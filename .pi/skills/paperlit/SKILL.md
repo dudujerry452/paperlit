@@ -46,7 +46,7 @@ fi
 nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --json
 ```
 
-- 单 token（如 `fractional`）默认自动走精确/FTS；要强制向量用 `--mode semantic`。
+- ASCII 单 token（如 `fractional`）默认自动走精确/FTS；中文短语和多词 query 走语义；要强制向量用 `--mode semantic`。
 - 多词/自然语言 query 走语义；返回 `coverage` 与 `match_reason=semantic(...)`。
 - 退出码 `4`：语义索引/模型不可用。明确说“本地语义索引不可用”，退回 `find`；不要静默假装成功。
 - 退出码 `3`：本地语义没有结果，继续第 4 步。

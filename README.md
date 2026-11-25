@@ -193,7 +193,7 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 - 只索引 `curated` 且 `text_status=available` 的文件；`low_quality` 和远端不索引。
 - 向量存 `chunks` 表 BLOB（float32），v1 暴力余弦；同 work 多 chunk 取最高分。
 - 索引记录 model_id / model_sha256 / dim / chunk_config / schema_version。
-- `search` 对多词/自然语言 query 走向量；单 token 默认走 FTS/精确匹配（`--mode semantic` 可强制向量）。
+- `search` 对多词/自然语言 query 走向量；ASCII 单 token 默认走 FTS/精确匹配（中文短语仍走语义；`--mode semantic` 可强制向量）。
 - `search` 返回 `coverage`；`stats` 显示覆盖率和 chunk 数。
 
 ## 当前语料结果

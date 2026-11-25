@@ -501,8 +501,10 @@ pub fn run(cli: Cli) -> Result<()> {
             json,
         } => {
             let q = query.join(" ");
-            let lexical =
-                mode == "lexical" || (mode == "auto" && q.split_whitespace().count() <= 1);
+            let lexical = mode == "lexical"
+                || (mode == "auto"
+                    && q.split_whitespace().count() <= 1
+                    && !crate::text::has_cjk(&q));
             let hits = if lexical {
                 query::find(&cfg, &q, &FindOptions { all: false, limit })?
             } else {

@@ -120,7 +120,7 @@
 - **FR-SEM-5** 返回 coverage 头。
 - **FR-SEM-6** 索引不可用时明确报错或退回 lexical。
 - **FR-SEM-7** 同一 work 的多 chunk 结果去重/聚合。
-- **FR-SEM-8** 使用 `multilingual-e5-base`：`passage: `/`query: ` 前缀，mean pooling，L2 normalize，768 维，最大 512 tokens。单 token query 默认走 FTS。
+- **FR-SEM-8** 使用 `multilingual-e5-base`：`passage: `/`query: ` 前缀，mean pooling，L2 normalize，768 维，最大 512 tokens。ASCII 单 token query 默认走 FTS；中文短语仍走语义。
 - **FR-SEM-9** 推理使用 **ONNX Runtime**；模型为预构建 ONNX fp16；不使用 llama.cpp，不使用 GGUF。
 - **FR-SEM-10** 模型输出必须与 ONNX fp32 参考一致；spike 已达标（cosine = 1.0，排名完全相同）。
 - **FR-SEM-11** Rust 侧优先用 `ort` crate + `tokenizers` crate；若 Nix 链接问题无法解决，退回受控 Python helper。
