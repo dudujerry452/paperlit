@@ -47,10 +47,10 @@ cargo fmt --check
 | 默认数据目录 | `$XDG_DATA_HOME/paperlit`，否则 `~/.local/share/paperlit` |
 | 派生 Markdown | `$PAPERLIT_DATA/text/<work_id>/*.md` |
 | 默认语料根 | `$PAPERLIT_ROOT`，否则 `~/papers` |
-| 模型 | `~/shared/paperlit/models/multilingual-e5-small/2026-11-21/` |
+| 模型 | `~/shared/paperlit/models/multilingual-e5-base/2026-11-25/` |
 | 模型覆盖 | `PAPERLIT_MODEL_DIR` 或 `--model-dir` |
 
-模型目录包含 `model.onnx`（fp16，225 MB）、`tokenizer.json`、`model.json`、
+模型目录包含 `model.onnx`（fp16，530 MB，768 维）、`tokenizer.json`、`model.json`、
 `LICENSE`。`model-info` 会校验两个大文件的 SHA-256。
 
 `~/papers` 只读：ingest 不移动、不删除、不改写原文件。
@@ -79,7 +79,7 @@ paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed]
 paperlit promote <remote-id> [--curate] [--json]
 paperlit curate <work_id> [--json]
 
-paperlit search <query> [--limit N] [--model-dir DIR] [--json]
+paperlit search <query> [--limit N] [--mode auto|semantic|lexical] [--model-dir DIR] [--json]
 paperlit reindex [--exact] [--semantic] [--model-dir DIR] [--json]
 paperlit model-info [--model-dir DIR] [--json]
 
@@ -163,14 +163,22 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 
 ## 远端、来源与 promote
 
-- `orx` 是唯一联网组件；`paperlit remote` 只调用 `orx discover` / `orx paper` 并解析结果。
+- 远端元数据/文本由 `orx` 获取；`paperlit remote` 只调用 `orx discover` / `orx paper` 并解析结果。PDF 下载由 `promote` 用 `curl` 完成。
 - 查询型输入走 `orx discover <strategy>`；DOI / arXiv / OpenAlex / PMID 型输入走 `orx paper`。
 - `remote` **只读**：不建数据目录、不写 catalog。结果强制带 `[REMOTE·<source>]`。
 - 网络/命令失败退出码 `5`；空结果退出码 `3`。
 - `promote <remote-id>` 是唯一入库通道：
   - 拉取 `orx paper`，写入 `$PAPERLIT_DATA/remote/<source>/<id>.md`
+  - 尝试下载 PDF：arXiv/alphaXiv 走 `arxiv.org/pdf`，OpenAlex/DOI 走
+    OpenAlex OA 链接，PLOS ONE 走 printable 端点；保存到
+    `$PAPERLIT_DATA/remote/<source>/<id>.pdf`
+  - 如果远端英文文本只有题录 + 摘要，则用已下载 PDF 走 MarkItDown
+    转 Markdown，写入 `$PAPERLIT_DATA/text/<work_id>/`；全文远端文本则保留
+    `remote-report`，不重复转换
   - work `status=remote-cache`，`origin=remote:<source>:<id>`（不可改写）
-  - 写 `events(action=promote)`
+  - 写 `events(action=promote)`；已有旧 promote 再次执行时会补 PDF/派生文本
+- PDF 下载失败（闭源、登录墙、Cloudflare 等）不会阻断 promote：保留远端文本并
+  在 stderr 给出 warning。测试可用 `PAPERLIT_CURL=<fake-script>` 离线注入。
 - `promote --curate` / `curate <work_id>` 显式转 `curated`；`origin` 保留。
 - `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
 - 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。
@@ -178,13 +186,14 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 
 ## 语义索引
 
-- 模型：`multilingual-e5-small` fp16 ONNX，384 维，512 tokens。
+- 模型：`multilingual-e5-base` fp16 ONNX，768 维，512 tokens。
 - 推理：Rust `ort`（load-dynamic，ORT 1.23）+ `tokenizers`。
 - 前缀：passage 用 `passage: `，query 用 `query: `；masked mean pooling + L2。
 - chunk：400 tokens，重叠 64，最大 500；保留 `page`、`char_start/end`。
 - 只索引 `curated` 且 `text_status=available` 的文件；`low_quality` 和远端不索引。
 - 向量存 `chunks` 表 BLOB（float32），v1 暴力余弦；同 work 多 chunk 取最高分。
 - 索引记录 model_id / model_sha256 / dim / chunk_config / schema_version。
+- `search` 对多词/自然语言 query 走向量；单 token 默认走 FTS/精确匹配（`--mode semantic` 可强制向量）。
 - `search` 返回 `coverage`；`stats` 显示覆盖率和 chunk 数。
 
 ## 当前语料结果
@@ -193,7 +202,7 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 export PAPERLIT_DATA=$(mktemp -d)
 paperlit init
 paperlit ingest ~/papers          # 9 次 PDF 转换，约 26s
-paperlit reindex --semantic       # 1800 chunks，约 130s
+paperlit reindex --semantic       # 1800 chunks；base 模型在 CPU 上更慢
 ```
 
 - 25 PDF、17 md
@@ -216,6 +225,8 @@ paperlit find 10.1145/3306346.3323031
 paperlit find does-not-exist          # exit 3
 
 paperlit search "one-point scale independence"      # Davis 2004 top-1
+paperlit search "fractional"                         # 单 token：自动走 FTS
+paperlit search "one-point" --mode semantic            # 强制向量
 paperlit search "fractional Gaussian fields spatially correlated media"  # Guo top-1
 paperlit search "相关介质的分数高斯场"                # Guo 在默认 limit 20 内（rank 13）
 
@@ -227,9 +238,8 @@ paperlit curate zhao2026ngt
 paperlit find "Non-Gaussian transport"                # [LOCAL·promoted]
 ```
 
-中文 query 会被语料里的中文翻译/笔记（Seyb、Xu、Heat Kernel、GPIS 笔记）
-强烈吸引；这是 e5-small 在这种高度重叠语料上的已知弱点。英文 query 与
-spike 的结论一致。
+语义分数只用于候选排序，不是置信度；中文翻译/英文原文同时存在时仍有语言偏置。
+单词/精确术语请用 `find`/`read`/`rg` 或默认的 lexical 模式。
 
 ## M3 边界
 

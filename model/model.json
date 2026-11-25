@@ -1,23 +1,23 @@
 {
-  "model_id": "multilingual-e5-small",
-  "version": "2026-11-21",
-  "dim": 384,
+  "model_id": "multilingual-e5-base",
+  "version": "2026-11-25",
+  "dim": 768,
   "max_tokens": 512,
   "pooling": "mean",
   "normalize": true,
   "query_prefix": "query: ",
   "passage_prefix": "passage: ",
   "license": "MIT",
-  "source": "Xenova/multilingual-e5-small",
-  "hf_revision": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+  "source": "Xenova/multilingual-e5-base",
+  "hf_revision": "1ec9243030a27d1a115d5c340572074c125b58b2",
   "files": [
     {
       "name": "model.onnx",
-      "sha256": "0e0fe349c99ea21c6f3aa273af21f7fb753c1e1174ef1647032029c2be3251c3"
+      "sha256": "5d760477f691b665da2b94e1528eb6938b795f76064d9392e6af7118b8a3f54a"
     },
     {
       "name": "tokenizer.json",
-      "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+      "sha256": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"
     }
   ]
 }

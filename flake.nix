@@ -43,6 +43,7 @@
               pkgs.pkg-config
               pkgs.sqlite
               pkgs.onnxruntime
+              pkgs.curl
               python
             ];
 
@@ -61,7 +62,7 @@
                 echo "  cargo test"
                 echo "  cargo clippy --all-targets"
                 echo "  cargo run -- ingest ~/papers --dry-run"
-                echo "  model dir: ~/shared/paperlit/models/multilingual-e5-small/2026-11-21"
+                echo "  model dir: ~/shared/paperlit/models/multilingual-e5-base/2026-11-25"
               } >&2
             '';
           };

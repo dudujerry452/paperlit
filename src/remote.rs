@@ -5,7 +5,7 @@
 //! `promote` is the only path that writes them into the catalog.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::convert::write_atomic;
+use crate::convert::{self, write_atomic, ConvertOptions, ConvertedText};
 use crate::db::{self, file_id_for_path, load_work, now, open_optional_rw, record_event};
 use crate::error::{fail, not_found, unavailable};
 use crate::metadata::sha256_file;
@@ -626,6 +626,411 @@ fn check_identifiers(conn: &rusqlite::Connection, result: &RemoteResult) -> Resu
     Ok(())
 }
 
+const HTTP_USER_AGENT: &str = "paperlit/0.1 (+https://github.com/dudujerry452/paperlit)";
+
+fn curl_program() -> String {
+    std::env::var("PAPERLIT_CURL").unwrap_or_else(|_| "curl".to_string())
+}
+
+fn http_get_text(url: &str) -> Result<String> {
+    let program = curl_program();
+    let output = Command::new(&program)
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "60",
+            "--user-agent",
+            HTTP_USER_AGENT,
+            url,
+        ])
+        .output()
+        .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
+    if !output.status.success() {
+        return Err(fail(
+            5,
+            format!(
+                "{program} failed for {url}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn is_pdf(path: &Path) -> bool {
+    fs::read(path)
+        .map(|bytes| bytes.starts_with(b"%PDF") && bytes.len() > 1000)
+        .unwrap_or(false)
+}
+
+fn download_file(url: &str, target: &Path) -> Result<()> {
+    if is_pdf(target) {
+        return Ok(());
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = target.with_extension(format!("pdf.tmp-{}", std::process::id()));
+    let program = curl_program();
+    let output = Command::new(&program)
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--retry",
+            "2",
+            "--max-time",
+            "180",
+            "--user-agent",
+            HTTP_USER_AGENT,
+            "--output",
+        ])
+        .arg(&tmp)
+        .arg(url)
+        .output()
+        .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&tmp);
+        return Err(fail(
+            5,
+            format!(
+                "{program} failed for {url}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    if !is_pdf(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(fail(
+            5,
+            format!("{url} did not return a PDF (server may require login)"),
+        ));
+    }
+    fs::rename(&tmp, target)?;
+    Ok(())
+}
+
+fn json_pdf_url(value: &Value) -> Option<String> {
+    let candidates = [value.get("best_oa_location"), value.get("primary_location")];
+    for location in candidates.into_iter().flatten() {
+        if let Some(url) = location.get("pdf_url").and_then(|v| v.as_str()) {
+            return Some(url.to_string());
+        }
+    }
+    if let Some(locations) = value.get("locations").and_then(|v| v.as_array()) {
+        for location in locations {
+            if let Some(url) = location.get("pdf_url").and_then(|v| v.as_str()) {
+                return Some(url.to_string());
+            }
+        }
+    }
+    if let Some(url) = value
+        .get("open_access")
+        .and_then(|v| v.get("oa_url"))
+        .and_then(|v| v.as_str())
+    {
+        if url.to_ascii_lowercase().contains(".pdf") {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// Ask OpenAlex for an OA PDF URL.  OpenAlex carries the full-text link; the
+/// `orx` text output does not expose it.
+fn openalex_pdf_url(id: &str, doi: Option<&str>) -> Result<Option<String>> {
+    let key = if id.starts_with('W') && id[1..].chars().all(|c| c.is_ascii_digit()) {
+        id.to_string()
+    } else if let Some(doi) = doi {
+        format!("https://doi.org/{doi}")
+    } else {
+        return Ok(None);
+    };
+    let url = format!("https://api.openalex.org/works/{key}?mailto=paperlit");
+    let text = http_get_text(&url)?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| fail(5, format!("parsing OpenAlex response: {e}")))?;
+    Ok(json_pdf_url(&value))
+}
+
+fn resolve_pdf_urls(source: &str, id: &str, result: &RemoteResult) -> Result<Vec<String>> {
+    let mut urls = Vec::new();
+    if let Some(arxiv) = &result.arxiv_id {
+        urls.push(format!("https://arxiv.org/pdf/{arxiv}.pdf"));
+    } else if matches!(source, "alphaxiv") && is_arxiv_id(id) {
+        urls.push(format!("https://arxiv.org/pdf/{id}.pdf"));
+    }
+    if source == "biorxiv" {
+        let doi = result.doi.as_deref().unwrap_or(id);
+        urls.push(format!(
+            "https://www.biorxiv.org/content/{}v1.full.pdf",
+            doi.trim()
+        ));
+    }
+    // PLOS ONE exposes a stable printable-PDF endpoint.  OpenAlex often points
+    // at a PMC landing page that blocks automated PDF fetches.
+    if let Some(doi) = result.doi.as_deref() {
+        if doi.starts_with("10.1371/journal.pone.") {
+            urls.push(format!(
+                "https://journals.plos.org/plosone/article/file?id={doi}&type=printable"
+            ));
+        }
+    }
+    if let Some(url) = &result.url {
+        if url.to_ascii_lowercase().contains(".pdf") {
+            urls.push(url.clone());
+        }
+    }
+    // OpenAlex works for DOIs and W-ids.  Do not call it when arXiv already
+    // gave us a direct PDF URL; that keeps alphaXiv promotion fast and avoids
+    // depending on OpenAlex availability.
+    let needs_openalex = source == "openalex"
+        || (urls.is_empty() && result.arxiv_id.is_none() && source != "biorxiv");
+    if needs_openalex {
+        match openalex_pdf_url(id, result.doi.as_deref()) {
+            Ok(Some(url)) => urls.push(url),
+            Ok(None) => {}
+            Err(err) => {
+                if urls.is_empty() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    urls.retain(|url| seen.insert(url.clone()));
+    Ok(urls)
+}
+
+fn pdf_target(cfg: &Config, source: &str, id: &str) -> PathBuf {
+    cfg.data_dir
+        .join("remote")
+        .join(source)
+        .join(format!("{}.pdf", safe_id(id)))
+}
+
+/// Download the PDF if at least one source exposes it.  Returns `Ok(None)`
+/// when the source has no full-text PDF (e.g. closed-access OpenAlex works).
+fn fetch_pdf(
+    cfg: &Config,
+    source: &str,
+    id: &str,
+    result: &RemoteResult,
+) -> Result<Option<PathBuf>> {
+    let target = pdf_target(cfg, source, id);
+    if is_pdf(&target) {
+        return Ok(Some(target));
+    }
+    let urls = resolve_pdf_urls(source, id, result)?;
+    if urls.is_empty() {
+        return Ok(None);
+    }
+    let mut last_error = None;
+    for url in urls {
+        match download_file(&url, &target) {
+            Ok(()) => return Ok(Some(target)),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| fail(5, "no PDF URL succeeded")))
+}
+
+/// Promoted OpenAlex/PubMed entries often contain only metadata + abstract.
+/// A full paper (alphaXiv extraction or PDF-converted text) has an
+/// Introduction/References section and is much longer.
+fn report_is_abstract_only(text: &str) -> bool {
+    let chars = text.chars().filter(|c| !c.is_whitespace()).count();
+    if chars < 2500 {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    let has_body = [
+        "\nintroduction",
+        "\ni. introduction",
+        "\n1 introduction",
+        "\n1. introduction",
+        "\n2 introduction",
+        "\nreferences",
+        "\n# references",
+        "\n## 1 ",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    !has_body && chars < 12000
+}
+
+fn convert_for_work(cfg: &Config, work_id: &str, pdf: &Path) -> Result<ConvertedText> {
+    let opts = ConvertOptions {
+        write_md: false,
+        data_dir: cfg.data_dir.clone(),
+        corpus_root: cfg.corpus_root.clone(),
+    };
+    let target = convert::target_path(&opts, work_id, pdf);
+    if target.exists() {
+        let text = fs::read_to_string(&target)?;
+        let pages = convert::count_pages(&text);
+        let (text_status, text_quality) = convert::assess_quality(&text, pages);
+        let (sha256, bytes) = sha256_file(&target)?;
+        return Ok(ConvertedText {
+            path: target,
+            sha256,
+            bytes,
+            pages,
+            text_status,
+            text_quality,
+        });
+    }
+    convert::convert_pdf(pdf, &target)
+}
+
+struct FileInsert<'a> {
+    role: &'a str,
+    text_status: &'a str,
+    text_quality: Option<&'a str>,
+    pages: Option<i64>,
+}
+
+fn insert_file(
+    tx: &rusqlite::Transaction<'_>,
+    work_id: &str,
+    path: &Path,
+    ts: i64,
+    meta: FileInsert<'_>,
+) -> Result<()> {
+    let (sha256, bytes) = sha256_file(path)?;
+    tx.execute(
+        "INSERT INTO files(
+            file_id, work_id, role, path, sha256, bytes, text_status,
+            pages, text_quality, version, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)
+         ON CONFLICT(path) DO UPDATE SET
+            work_id=excluded.work_id, role=excluded.role, sha256=excluded.sha256,
+            bytes=excluded.bytes, text_status=excluded.text_status,
+            pages=excluded.pages, text_quality=excluded.text_quality,
+            version=files.version+1, added_at=excluded.added_at",
+        params![
+            file_id_for_path(path),
+            work_id,
+            meta.role,
+            path.to_string_lossy(),
+            sha256,
+            bytes,
+            meta.text_status,
+            meta.pages,
+            meta.text_quality,
+            ts
+        ],
+    )?;
+    Ok(())
+}
+
+fn ensure_promoted_assets(
+    cfg: &Config,
+    conn: &mut rusqlite::Connection,
+    work_id: &str,
+    source: &str,
+    id: &str,
+) -> Result<()> {
+    let Some(work) = load_work(conn, work_id)? else {
+        return Ok(());
+    };
+    let has_pdf = work.files.iter().any(|f| f.role == "pdf");
+    let has_md = work.files.iter().any(|f| f.role == "md");
+    let remote_text = work
+        .files
+        .iter()
+        .find(|f| f.role == "remote-report")
+        .and_then(|f| fs::read_to_string(&f.path).ok());
+    let abstract_only = remote_text
+        .as_deref()
+        .map(report_is_abstract_only)
+        .unwrap_or(false);
+
+    let mut result = RemoteResult::new(source, id);
+    result.arxiv_id = work.arxiv_id.clone();
+    result.doi = work.doi.clone();
+    let pdf = if has_pdf {
+        work.files
+            .iter()
+            .find(|f| f.role == "pdf")
+            .map(|f| f.path.clone())
+    } else {
+        match fetch_pdf(cfg, source, id, &result) {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("warning: PDF download skipped: {err}");
+                None
+            }
+        }
+    };
+    if pdf.is_none() && !has_pdf {
+        return Ok(());
+    }
+    let converted = if abstract_only && !has_md {
+        pdf.as_deref()
+            .and_then(|pdf| match convert_for_work(cfg, work_id, pdf) {
+                Ok(text) => Some(text),
+                Err(err) => {
+                    eprintln!("warning: PDF conversion skipped: {err}");
+                    None
+                }
+            })
+    } else {
+        None
+    };
+    if has_pdf && converted.is_none() {
+        return Ok(());
+    }
+
+    let ts = now();
+    let tx = conn.transaction()?;
+    if !has_pdf {
+        if let Some(pdf) = &pdf {
+            insert_file(
+                &tx,
+                work_id,
+                pdf,
+                ts,
+                FileInsert {
+                    role: "pdf",
+                    text_status: "available",
+                    text_quality: None,
+                    pages: None,
+                },
+            )?;
+        }
+    }
+    if let Some(text) = &converted {
+        insert_file(
+            &tx,
+            work_id,
+            &text.path,
+            ts,
+            FileInsert {
+                role: "md",
+                text_status: &text.text_status,
+                text_quality: text.text_quality.as_deref(),
+                pages: text.pages,
+            },
+        )?;
+    }
+    record_event(
+        &tx,
+        "promote-assets",
+        Some(work_id),
+        &serde_json::json!({
+            "pdf": pdf.as_ref().map(|p| p.to_string_lossy().to_string()),
+            "converted": converted.as_ref().map(|c| c.path.to_string_lossy().to_string()),
+        }),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
     let (source, id) = match parse_remote_ref(remote_id) {
         Some((Some(source), id)) => (source, id),
@@ -656,6 +1061,11 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
         if status == "archived" {
             return Err(fail(1, format!("work {work_id} is archived")));
         }
+        // An older promotion may have only the remote report.  Fill in the
+        // PDF, and convert it when the remote text is abstract-only.
+        if let Err(err) = ensure_promoted_assets(cfg, &mut conn, &work_id, &source, &id) {
+            eprintln!("warning: could not complete promoted assets: {err}");
+        }
         if curate && status != "curated" {
             return curate_impl(&mut conn, &work_id, true);
         }
@@ -675,8 +1085,27 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
     } else {
         write_atomic(&path, content.as_bytes())?;
     }
-    let (sha256, bytes) = sha256_file(&path)?;
     let work_id = make_work_id(&conn, &result)?;
+    let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
+    let pdf = match fetch_pdf(cfg, &source, &id, &result) {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("warning: PDF download skipped: {err}");
+            None
+        }
+    };
+    let converted = if abstract_only {
+        pdf.as_deref()
+            .and_then(|pdf| match convert_for_work(cfg, &work_id, pdf) {
+                Ok(text) => Some(text),
+                Err(err) => {
+                    eprintln!("warning: PDF conversion skipped: {err}");
+                    None
+                }
+            })
+    } else {
+        None
+    };
     let ts = now();
     let status = if curate { "curated" } else { "remote-cache" };
     let curated_at = if curate { Some(ts) } else { None };
@@ -733,19 +1162,46 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             params![work_id, alias, norm, kind],
         )?;
     }
-    tx.execute(
-        "INSERT INTO files(file_id, work_id, role, path, sha256, bytes, text_status,
-            version, added_at)
-         VALUES (?1, ?2, 'remote-report', ?3, ?4, ?5, 'available', 1, ?6)",
-        params![
-            file_id_for_path(&path),
-            work_id,
-            path.to_string_lossy(),
-            sha256,
-            bytes,
-            ts
-        ],
+    insert_file(
+        &tx,
+        &work_id,
+        &path,
+        ts,
+        FileInsert {
+            role: "remote-report",
+            text_status: "available",
+            text_quality: abstract_only.then_some("abstract-only"),
+            pages: None,
+        },
     )?;
+    if let Some(pdf) = &pdf {
+        insert_file(
+            &tx,
+            &work_id,
+            pdf,
+            ts,
+            FileInsert {
+                role: "pdf",
+                text_status: "available",
+                text_quality: None,
+                pages: None,
+            },
+        )?;
+    }
+    if let Some(text) = &converted {
+        insert_file(
+            &tx,
+            &work_id,
+            &text.path,
+            ts,
+            FileInsert {
+                role: "md",
+                text_status: &text.text_status,
+                text_quality: text.text_quality.as_deref(),
+                pages: text.pages,
+            },
+        )?;
+    }
     record_event(
         &tx,
         "promote",
@@ -756,6 +1212,9 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             "origin": origin,
             "curated": curate,
             "path": path,
+            "pdf": pdf.as_ref().map(|p| p.to_string_lossy().to_string()),
+            "converted": converted.as_ref().map(|c| c.path.to_string_lossy().to_string()),
+            "abstract_only": abstract_only,
         }),
     )?;
     tx.commit()?;
@@ -820,6 +1279,30 @@ mod tests {
             Some((Some("alphaxiv".into()), "2212.06125".into()))
         );
         assert_eq!(parse_remote_ref("fractional gaussian fields"), None);
+    }
+
+    #[test]
+    fn distinguishes_abstract_only_from_full_text() {
+        assert!(report_is_abstract_only(
+            "# Title\nAlice Example\n2026-01-01\nDOI: 10.1/x\n\nA short abstract."
+        ));
+        let full = format!(
+            "# Title\n\nI. INTRODUCTION\n\n{}\n\nReferences\n\n[1] A.",
+            "body text ".repeat(500)
+        );
+        assert!(!report_is_abstract_only(&full));
+    }
+
+    #[test]
+    fn extracts_pdf_url_from_openalex_shape() {
+        let value = serde_json::json!({
+            "best_oa_location": {"pdf_url": "https://example.org/paper.pdf"},
+            "locations": []
+        });
+        assert_eq!(
+            json_pdf_url(&value).as_deref(),
+            Some("https://example.org/paper.pdf")
+        );
     }
 
     #[test]

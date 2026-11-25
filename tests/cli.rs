@@ -23,6 +23,7 @@ fn run_env(data: &Path, args: &[&str], extra: &[(&str, String)]) -> Output {
         .env_remove("PAPERLIT_MODEL_DIR")
         .env_remove("PAPERLIT_PDF2MD")
         .env_remove("PAPERLIT_ORX")
+        .env_remove("PAPERLIT_CURL")
         .env_remove("FAKE_ORX_MODE");
     for (key, value) in extra {
         cmd.env(key, value);
@@ -215,6 +216,16 @@ fn ingest_and_exact_queries() {
     assert_eq!(hits[0]["roles"][0], "note");
     let out = run_ok(&data, &["find", "FGF", "reading"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("[LOCAL·note]"));
+
+    // Single-token search is exact/FTS by default, not embedding search.
+    let out = run_ok(&data, &["search", "fractional", "--json"]);
+    let hits = json(&out);
+    assert_eq!(hits[0]["work_id"], "guo2019fgf");
+    assert!(hits[0]["match_reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("fts:"));
+    assert!(hits[0]["coverage"].is_null());
 }
 
 #[test]
@@ -313,6 +324,53 @@ fn fake_pdf_helper(dir: &Path) -> PathBuf {
     script
 }
 
+fn fake_curl_failure(dir: &Path) -> PathBuf {
+    let script = dir.join("curl-fail.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\necho 'network disabled in tests' >&2\nexit 1\n",
+    )
+    .unwrap();
+    make_executable(&script);
+    script
+}
+
+fn fake_curl_pdf(dir: &Path) -> PathBuf {
+    let script = dir.join("curl-pdf.sh");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--output" ]; then out="$arg"; fi
+  prev="$arg"
+done
+[ -n "$out" ] || { echo "missing --output" >&2; exit 1; }
+printf '%%PDF-1.4\n' > "$out"
+i=0
+while [ "$i" -lt 120 ]; do
+  printf '%% paperlit test padding padding padding\n' >> "$out"
+  i=$((i + 1))
+done
+printf '%%%%EOF\n' >> "$out"
+"#,
+    )
+    .unwrap();
+    make_executable(&script);
+    script
+}
+
+fn make_executable(script: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(script, perms).unwrap();
+    }
+}
+
 #[test]
 fn pdf_conversion_writes_derived_text_and_is_idempotent() {
     let (tmp, corpus, data) = fixture();
@@ -386,7 +444,7 @@ fn semantic_search_when_model_and_ort_are_available() {
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| {
-                PathBuf::from(h).join("shared/paperlit/models/multilingual-e5-small/2026-11-21")
+                PathBuf::from(h).join("shared/paperlit/models/multilingual-e5-base/2026-11-25")
             })
         })
         .filter(|p| p.join("model.onnx").is_file());
@@ -414,7 +472,7 @@ fn semantic_search_when_model_and_ort_are_available() {
     );
     let info = json(&out);
     assert_eq!(info["ok"], true);
-    assert_eq!(info["dim"], 384);
+    assert_eq!(info["dim"], 768);
 
     let out = run_env(
         &data,
@@ -571,6 +629,10 @@ fn promote_then_curate_preserves_origin_and_labels() {
     let orx = fake_orx(tmp.path());
     let extra = vec![
         ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
+        (
+            "PAPERLIT_CURL",
+            fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
+        ),
         ("FAKE_ORX_MODE", "ok".to_string()),
     ];
     run_ok(&data, &["init"]);
@@ -633,16 +695,64 @@ fn promote_then_curate_preserves_origin_and_labels() {
 }
 
 #[test]
+fn promote_downloads_pdf_and_converts_abstract_only_text() {
+    let (tmp, _corpus, data) = fixture();
+    let orx = fake_orx(tmp.path());
+    let helper = fake_pdf_helper(tmp.path());
+    let extra = vec![
+        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
+        (
+            "PAPERLIT_CURL",
+            fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
+        ),
+        ("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()),
+        ("FAKE_ORX_MODE", "ok".to_string()),
+    ];
+    run_ok(&data, &["init"]);
+
+    let out = run_env(&data, &["promote", "alphaxiv:2610.40113", "--json"], &extra);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = json(&out);
+    let work_id = work["work_id"].as_str().unwrap().to_string();
+    let files = work["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3, "pdf + converted md + remote report");
+    let roles: Vec<&str> = files.iter().map(|f| f["role"].as_str().unwrap()).collect();
+    assert!(roles.contains(&"pdf"));
+    assert!(roles.contains(&"md"));
+    assert!(roles.contains(&"remote-report"));
+
+    // A promoted abstract is converted from the PDF, and the PDF is real.
+    let out = run_ok(&data, &["read", &work_id, "--json"]);
+    let read = json(&out);
+    assert_eq!(read["role"], "md");
+    assert!(read["text"].as_str().unwrap().contains("## Page 1"));
+
+    let out = run_ok(&data, &["get", &work_id, "--pdf", "--json"]);
+    let pdf_path = json(&out)["paths"][0].as_str().unwrap().to_string();
+    assert!(pdf_path.ends_with(".pdf"));
+    let bytes = fs::read(&pdf_path).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+}
+
+#[test]
 fn promote_curate_flag_and_failure() {
     let (tmp, _corpus, data) = fixture();
     let orx = fake_orx(tmp.path());
     let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
+    let curl = (
+        "PAPERLIT_CURL",
+        fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
+    );
     run_ok(&data, &["init"]);
 
     let out = run_env(
         &data,
         &["promote", "openalex:W123", "--curate", "--json"],
-        &[base.clone(), ("FAKE_ORX_MODE", "ok".into())],
+        &[base.clone(), curl.clone(), ("FAKE_ORX_MODE", "ok".into())],
     );
     assert!(
         out.status.success(),
@@ -656,7 +766,7 @@ fn promote_curate_flag_and_failure() {
     let out = run_env(
         &data,
         &["promote", "alphaxiv:9999.99999", "--json"],
-        &[base, ("FAKE_ORX_MODE", "fail".into())],
+        &[base, curl, ("FAKE_ORX_MODE", "fail".into())],
     );
     assert_eq!(out.status.code(), Some(5));
     let out = run(&data, &["find", "Remote FGF Paper", "--all"]);

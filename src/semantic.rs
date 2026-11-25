@@ -1,6 +1,6 @@
 //! Semantic index: ONNX Runtime (via `ort`) + `tokenizers`, SQLite BLOB vectors.
 //!
-//! Model: multilingual-e5-small, fp16 ONNX, 384 dimensions.  Passages are
+//! Model: multilingual-e5-base, fp16 ONNX, 768 dimensions.  Passages are
 //! prefixed with `passage: ` and queries with `query: `, masked-mean pooled and
 //! L2-normalised (REQUIREMENTS.md 8.5/8.6).
 
@@ -21,8 +21,8 @@ use crate::error::unavailable;
 use crate::metadata::sha256_file;
 use crate::model::Hit;
 
-pub const MODEL_ID: &str = "multilingual-e5-small";
-pub const MODEL_VERSION: &str = "2026-11-21";
+pub const MODEL_ID: &str = "multilingual-e5-base";
+pub const MODEL_VERSION: &str = "2026-11-25";
 pub const QUERY_PREFIX: &str = "query: ";
 pub const PASSAGE_PREFIX: &str = "passage: ";
 const CHUNK_CONFIG: &str = "tokens=400,overlap=64,max=500";
@@ -199,6 +199,7 @@ pub struct Embedder {
     session: ort::session::Session,
     tokenizer: Tokenizer,
     dim: usize,
+    has_type_ids: bool,
     model: ModelDir,
 }
 
@@ -224,11 +225,16 @@ impl Embedder {
         let tokenizer = Tokenizer::from_file(model.tokenizer_path())
             .map_err(|e| anyhow::anyhow!("loading tokenizer: {e}"))?;
         let dim = model.manifest.dim;
+        let has_type_ids = session
+            .inputs()
+            .iter()
+            .any(|input| input.name() == "token_type_ids");
         Ok(Self {
             _env: env,
             session,
             tokenizer,
             dim,
+            has_type_ids,
             model,
         })
     }
@@ -258,14 +264,24 @@ impl Embedder {
             types.truncate(MAX);
         }
         let seq = ids.len();
-        let outputs = self
-            .session
-            .run(ort::inputs![
-                "input_ids" => ort::value::Tensor::from_array(([1usize, seq], ids))?,
-                "attention_mask" => ort::value::Tensor::from_array(([1usize, seq], mask.clone()))?,
-                "token_type_ids" => ort::value::Tensor::from_array(([1usize, seq], types))?,
-            ])
-            .map_err(|e| anyhow::anyhow!("inference: {e}"))?;
+        let outputs = if self.has_type_ids {
+            self.session
+                .run(ort::inputs![
+                    "input_ids" => ort::value::Tensor::from_array(([1usize, seq], ids))?,
+                    "attention_mask" => ort::value::Tensor::from_array(([1usize, seq], mask.clone()))?,
+                    "token_type_ids" => ort::value::Tensor::from_array(([1usize, seq], types))?,
+                ])
+                .map_err(|e| anyhow::anyhow!("inference: {e}"))?
+        } else {
+            // XLM-R based checkpoints (including multilingual-e5-base/large)
+            // do not use token_type_ids.
+            self.session
+                .run(ort::inputs![
+                    "input_ids" => ort::value::Tensor::from_array(([1usize, seq], ids))?,
+                    "attention_mask" => ort::value::Tensor::from_array(([1usize, seq], mask.clone()))?,
+                ])
+                .map_err(|e| anyhow::anyhow!("inference: {e}"))?
+        };
         let (shape, data) = outputs["last_hidden_state"]
             .try_extract_tensor::<f32>()
             .map_err(|e| anyhow::anyhow!("extracting last_hidden_state: {e}"))?;

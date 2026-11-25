@@ -35,7 +35,7 @@
 - 资产目录：`work_id`、files、authors、aliases、chunks、events。
 - ingest：PDF/md/笔记/图表入库、哈希、去重、元数据。
 - 文档转换：vendored MarkItDown（PDF/Office/HTML 等）→ Markdown。
-- 语义模型：预构建 ONNX fp16 `multilingual-e5-small`，ONNX Runtime 推理。
+- 语义模型：预构建 ONNX fp16 `multilingual-e5-base`，ONNX Runtime 推理。
 - 来源与状态：`curated` / `remote-cache` / `origin` / `promote`。
 - 维护：`doctor`、`stats`、`reindex`。
 - Nix：从源码构建程序；构建期下载并校验模型。
@@ -120,7 +120,7 @@
 - **FR-SEM-5** 返回 coverage 头。
 - **FR-SEM-6** 索引不可用时明确报错或退回 lexical。
 - **FR-SEM-7** 同一 work 的多 chunk 结果去重/聚合。
-- **FR-SEM-8** 使用 `multilingual-e5-small`：`passage: `/`query: ` 前缀，mean pooling，L2 normalize，384 维，最大 512 tokens。
+- **FR-SEM-8** 使用 `multilingual-e5-base`：`passage: `/`query: ` 前缀，mean pooling，L2 normalize，768 维，最大 512 tokens。单 token query 默认走 FTS。
 - **FR-SEM-9** 推理使用 **ONNX Runtime**；模型为预构建 ONNX fp16；不使用 llama.cpp，不使用 GGUF。
 - **FR-SEM-10** 模型输出必须与 ONNX fp32 参考一致；spike 已达标（cosine = 1.0，排名完全相同）。
 - **FR-SEM-11** Rust 侧优先用 `ort` crate + `tokenizers` crate；若 Nix 链接问题无法解决，退回受控 Python helper。
@@ -162,7 +162,7 @@
 
 - **FR-REMOTE-1** 包装 `orx discover` / `orx paper`，解析 JSON/文本结果。
 - **FR-REMOTE-2** 远端结果默认只读，不写 catalog；`promote` 时才落盘到 `remote/`。
-- **FR-REMOTE-3** 远端命令是唯一允许联网的路径；本地 `find/search/get` 必须离线可用。
+- **FR-REMOTE-3** 远端元数据/文本由 `orx` 获取；`promote` 可用 `curl` 下载 PDF。本地 `find/search/get` 必须离线可用。
 - **FR-REMOTE-4** 远端结果必须保留 `source`、`id`、标题、时间等元数据。
 - **FR-REMOTE-5** 网络失败要区分“无结果”和“请求失败”。
 - **FR-REMOTE-6** `paperlit` 不实现远端检索算法。
@@ -174,7 +174,7 @@
   - `tokenizer.json`
   - `model.json`（manifest）
   - `LICENSE`
-- **FR-MODEL-2** 模型固定为 `multilingual-e5-small` 的预构建 ONNX fp16，384 维，最大 512 tokens。
+- **FR-MODEL-2** 模型固定为 `multilingual-e5-base` 的预构建 ONNX fp16，768 维，最大 512 tokens。
 - **FR-MODEL-3** 模型目录解析顺序：
   1. `--model-dir`
   2. `PAPERLIT_MODEL_DIR`
@@ -189,7 +189,7 @@
 - **FR-MODEL-9** 模型缺失时给出明确修复命令，不得静默降级。
 - **FR-MODEL-10** 不把模型放进 git。
 - **FR-MODEL-11** 禁止 llama.cpp/GGUF；禁止构建期模型转换。
-- **FR-MODEL-12** 固定模型来源：`Xenova/multilingual-e5-small` 的 `onnx/model_fp16.onnx` + `tokenizer.json`。
+- **FR-MODEL-12** 固定模型来源：`Xenova/multilingual-e5-base` 的 `onnx/model_fp16.onnx` + `tokenizer.json`。
 
 ### FR-CLI：命令行与机器接口
 
@@ -246,7 +246,7 @@ paperlit version
   - semantic p95 < 300 ms（5k chunks，CPU）；
   - 冷启动 < 500 ms（模型可懒加载）；
   - ingest 25 PDF + 17 md < 5 min。
-- **NFR-6 体积**：Rust 二进制 ≤ 30 MB；ONNX fp16 模型 ≈ 225 MB；tokenizer ≈ 17 MB；Nix closure 另计并记录。
+- **NFR-6 体积**：Rust 二进制 ≤ 30 MB；ONNX fp16 模型 ≈ 530 MB；tokenizer ≈ 17 MB；Nix closure 另计并记录。
 - **NFR-7 内存**：查询峰值 < 1 GB；ingest 峰值 < 2 GB。
 - **NFR-8 隐私**：无 telemetry；默认不发网络请求；不读取无关目录。
 - **NFR-9 完整性**：ingest 只读原文件；不移动/删除；写操作原子化。
@@ -262,7 +262,7 @@ paperlit version
 
 ### 8.1 决定
 
-- 模型：`Xenova/multilingual-e5-small` 的预构建 **ONNX fp16**。
+- 模型：`Xenova/multilingual-e5-base` 的预构建 **ONNX fp16**。
 - 推理：**ONNX Runtime**。
 - 模型不内嵌；Nix 构建期下载并校验。
 - 共享目录仅作覆盖/开发。
@@ -272,25 +272,25 @@ paperlit version
 
 ```json
 {
-  "model_id": "multilingual-e5-small",
-  "version": "2026-11-21",
-  "dim": 384,
+  "model_id": "multilingual-e5-base",
+  "version": "2026-11-25",
+  "dim": 768,
   "max_tokens": 512,
   "pooling": "mean",
   "normalize": true,
   "query_prefix": "query: ",
   "passage_prefix": "passage: ",
   "license": "MIT",
-  "source": "Xenova/multilingual-e5-small",
-  "hf_revision": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+  "source": "Xenova/multilingual-e5-base",
+  "hf_revision": "1ec9243030a27d1a115d5c340572074c125b58b2",
   "files": [
     {
       "name": "model.onnx",
-      "sha256": "0e0fe349c99ea21c6f3aa273af21f7fb753c1e1174ef1647032029c2be3251c3"
+      "sha256": "5d760477f691b665da2b94e1528eb6938b795f76064d9392e6af7118b8a3f54a"
     },
     {
       "name": "tokenizer.json",
-      "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+      "sha256": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"
     }
   ]
 }
@@ -318,7 +318,7 @@ fp16 与 fp32 的逐条排名完全相同。量化版有明显下降，因此不
 ### 8.5 ONNX 推理契约
 
 - 输入：`input_ids`、`attention_mask`、`token_type_ids`（int64）。
-- 输出：`last_hidden_state`（`[batch, seq, 384]`）。
+- 输出：`last_hidden_state`（`[batch, seq, 768]`）。
 - 池化：masked mean pooling。
 - 归一化：L2。
 - 相似度：余弦。
@@ -452,12 +452,12 @@ paperlit curate <work_id>             # remote-cache -> curated
 ### 12.2 构建期模型下载
 
 ```text
-fetchurl model_fp16.onnx   → $out/share/paperlit/models/multilingual-e5-small/<version>/model.onnx
-fetchurl tokenizer.json    → $out/share/paperlit/models/multilingual-e5-small/<version>/tokenizer.json
+fetchurl model_fp16.onnx   → $out/share/paperlit/models/multilingual-e5-base/<version>/model.onnx
+fetchurl tokenizer.json    → $out/share/paperlit/models/multilingual-e5-base/<version>/tokenizer.json
 sha256 校验
 ```
 
-- 固定 `Xenova/multilingual-e5-small` 的 revision、文件名、SHA-256。
+- 固定 `Xenova/multilingual-e5-base` 的 revision、文件名、SHA-256。
 - 不运行转换；不引入 torch/transformers。
 - 模型 license/attribution 随 `LICENSE` 安装。
 - 下载失败或 hash 不符即 build fail。
@@ -481,7 +481,7 @@ sha256 校验
 ### 12.5 体积
 
 - Rust 二进制 ≤ 30 MB stripped。
-- ONNX fp16 模型 ≈ 225 MB；tokenizer ≈ 17 MB。
+- ONNX fp16 模型 ≈ 530 MB；tokenizer ≈ 17 MB。
 - Nix closure 另计；`stats` 显示模型/索引占用。
 - `model-info` 显示路径、大小、哈希、license、ONNX Runtime 版本。
 
@@ -548,7 +548,7 @@ sha256 校验
 
 ### 已确定
 
-- 模型：`Xenova/multilingual-e5-small` ONNX fp16。
+- 模型：`Xenova/multilingual-e5-base` ONNX fp16。
 - 推理：ONNX Runtime。
 - 文档：vendored MarkItDown v0.1.4 + PDF 页号 patch。
 - 数据：`$XDG_DATA_HOME/paperlit`。

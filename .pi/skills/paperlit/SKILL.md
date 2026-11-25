@@ -46,7 +46,8 @@ fi
 nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --json
 ```
 
-- 中文 query 可以命中英文文献；返回 `coverage` 与 `match_reason=semantic(...)`。
+- 单 token（如 `fractional`）默认自动走精确/FTS；要强制向量用 `--mode semantic`。
+- 多词/自然语言 query 走语义；返回 `coverage` 与 `match_reason=semantic(...)`。
 - 退出码 `4`：语义索引/模型不可用。明确说“本地语义索引不可用”，退回 `find`；不要静默假装成功。
 - 退出码 `3`：本地语义没有结果，继续第 4 步。
 
@@ -108,6 +109,8 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 "$PL" curate <work_id> --json               # remote-cache -> curated
 ```
 
+- `promote` 会尝试下载 PDF；如果远端英文文本只有摘要，会用 PDF 转 Markdown。
+- PDF 下载失败不阻断入库，但会 warning；不要因此声称有全文。
 - `origin` 永远保留 `remote:<source>:<id>`，curate 也不改写。
 - promote 后标签是 `[LOCAL·promoted]`，不是 `[LOCAL·curated]`。
 - 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`。

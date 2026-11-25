@@ -89,12 +89,15 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Semantic search over curated local text (offline, ONNX).
+    /// Search curated local text: exact/FTS for single tokens, semantic otherwise.
     Search {
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// auto: single token -> exact/FTS, longer queries -> semantic.
+        #[arg(long, default_value = "auto", value_parser = ["auto", "semantic", "lexical"])]
+        mode: String,
         #[arg(long)]
         model_dir: Option<PathBuf>,
         #[arg(long)]
@@ -493,20 +496,30 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Search {
             query,
             limit,
+            mode,
             model_dir,
             json,
         } => {
             let q = query.join(" ");
-            let hits = semantic::search(&cfg, &q, &SearchOptions { limit, model_dir })?;
+            let lexical =
+                mode == "lexical" || (mode == "auto" && q.split_whitespace().count() <= 1);
+            let hits = if lexical {
+                query::find(&cfg, &q, &FindOptions { all: false, limit })?
+            } else {
+                semantic::search(&cfg, &q, &SearchOptions { limit, model_dir })?
+            };
             if hits.is_empty() {
+                let kind = if lexical { "lexical" } else { "semantic" };
                 return Err(crate::error::not_found(format!(
-                    "no semantic match for {q:?}"
+                    "no {kind} match for {q:?}"
                 )));
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&hits)?);
             } else {
-                if let Some(cov) = hits.first().and_then(|h| h.coverage) {
+                if lexical {
+                    eprintln!("mode: lexical (FTS; use --mode semantic to force embeddings)");
+                } else if let Some(cov) = hits.first().and_then(|h| h.coverage) {
                     println!("coverage: {:.1}%", cov * 100.0);
                 }
                 for hit in &hits {

@@ -62,6 +62,20 @@ pub fn read(cfg: &Config, query: &str, opts: &ReadOptions) -> Result<ReadResult>
     if files.is_empty() && !opts.note && work.files.iter().all(|f| f.role == "note") {
         files = work.files.iter().filter(|f| f.role == "note").collect();
     }
+    if !files.is_empty() {
+        // Pick usable full text first: converted PDF markdown, then a full
+        // remote report, and only then low-quality/abstract-only text.
+        files.sort_by_key(|f| {
+            let status = if f.text_status == "low_quality" { 2 } else { 0 };
+            let quality = match f.text_quality.as_deref() {
+                Some("abstract-only") => 2,
+                Some("supplement") => 3,
+                _ => 0,
+            };
+            let role = if f.role == "md" { 0 } else { 1 };
+            (status, quality, role, -f.bytes)
+        });
+    }
     if files.is_empty() {
         let kind = if opts.note { "note" } else { "Markdown" };
         return Err(not_found(format!(
