@@ -195,6 +195,9 @@ pub fn doctor(cfg: &Config) -> Result<DoctorReport> {
              WHERE w.status <> 'archived' AND w.kind = 'paper'
                AND EXISTS(SELECT 1 FROM files f WHERE f.work_id=w.work_id AND f.role='pdf')
                AND NOT EXISTS(SELECT 1 FROM files f WHERE f.work_id=w.work_id AND f.role='md')
+               AND NOT EXISTS(SELECT 1 FROM files f
+                              WHERE f.work_id=w.work_id AND f.role='remote-report'
+                                AND (f.text_quality IS NULL OR f.text_quality <> 'abstract-only'))
              ORDER BY w.work_id",
         )?;
         let rows = stmt.query_map([], |r| {
