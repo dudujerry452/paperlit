@@ -290,26 +290,30 @@ fn parse_paper_text(r: &mut RemoteResult, text: &str) {
             idx = 1;
         }
     }
-    let title_idx = lines
-        .iter()
-        .enumerate()
-        .skip(idx)
-        .find(|(_, l)| l.trim_start().starts_with("# "))
-        .map(|(i, _)| i)
-        .or_else(|| {
-            lines
-                .iter()
-                .enumerate()
-                .skip(idx)
-                .find(|(_, l)| {
-                    let t = l.trim();
-                    !t.is_empty() && !t.starts_with("DOI:")
-                })
-                .map(|(i, _)| i)
-        })
-        .unwrap_or(idx);
+    // Title: only look at the header region.  Publisher extracts put
+    // boilerplate *before* the title ("arXiv preprint", journal headers,
+    // GitHub links) and wrap long titles over several lines, while body
+    // headings (figure captions) appear much later; searching the whole
+    // document for `# ` used to title papers after a figure caption.
+    let header_end = header_region_end(&lines, idx);
+    let title_idx = find_title_line(&lines, idx, header_end);
     if let Some(line) = lines.get(title_idx) {
-        r.title = line.trim().trim_start_matches('#').trim().to_string();
+        let mut title = line.trim().trim_start_matches('#').trim().to_string();
+        let mut next = title_idx + 1;
+        while next < header_end {
+            let candidate = lines[next].trim();
+            if candidate.is_empty() {
+                next += 1;
+                continue;
+            }
+            if !title_continues(&title, candidate) {
+                break;
+            }
+            title.push(' ');
+            title.push_str(candidate);
+            next += 1;
+        }
+        r.title = title.trim().to_string();
     }
 
     // Author block: lines between the title and the first affiliation/abstract.
@@ -393,6 +397,134 @@ fn parse_paper_text(r: &mut RemoteResult, text: &str) {
     if r.arxiv_id.is_none() && is_arxiv_id(&r.id) {
         r.arxiv_id = Some(text::normalize_arxiv(&r.id));
     }
+}
+
+/// Stop scanning for the title once the body starts (or after a sane number
+/// of header lines).
+fn is_header_stop(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let lower = lower.trim();
+    lower == "abstract"
+        || lower.starts_with("abstract ")
+        || lower == "introduction"
+        || lower.starts_with("i. introduction")
+        || lower.starts_with("1. introduction")
+        || lower.starts_with("1 introduction")
+        || lower.starts_with("keywords")
+        || lower.starts_with("figure ")
+        || lower.starts_with("figure.")
+        || lower.starts_with("table ")
+        || lower.starts_with("table.")
+}
+
+fn header_region_end(lines: &[&str], start: usize) -> usize {
+    let mut nonempty = 0usize;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        nonempty += 1;
+        if is_header_stop(t) || nonempty >= 40 {
+            return i;
+        }
+    }
+    lines.len()
+}
+
+/// Lines a publisher/arXiv extract inserts before the real title.
+fn looks_like_header_boilerplate(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let lower = t.to_lowercase();
+    if lower == "arxiv preprint"
+        || lower == "preprint"
+        || lower.starts_with("arxiv:")
+        || lower.starts_with("alphaxiv:")
+        || lower.starts_with("github:")
+        || t.starts_with("http://")
+        || t.starts_with("https://")
+        || t.starts_with("DOI:")
+        || looks_like_date(t)
+        || t.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    lower.contains("computer graphics forum")
+        || lower.contains("guest editor")
+        || lower.contains("symposium on rendering")
+        || (lower.starts_with("volume ") && lower.contains(", number "))
+        || (lower.starts_with("published ") && lower.contains("20"))
+}
+
+fn plausible_title_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty()
+        || looks_like_header_boilerplate(t)
+        || looks_like_affiliation(t)
+        || looks_like_date(t)
+        || t.starts_with('#')
+        || t.starts_with("```")
+        || is_header_stop(t)
+    {
+        return false;
+    }
+    t.split_whitespace().count() >= 2 && t.chars().count() >= 8
+}
+
+/// Pick the title start: a Markdown heading inside the header region wins,
+/// otherwise the longest plausible header line (the real title is almost
+/// always longer than venue/editor boilerplate and short author lines).
+fn find_title_line(lines: &[&str], start: usize, end: usize) -> usize {
+    if let Some(i) = (start..end).find(|&i| lines[i].trim_start().starts_with("# ")) {
+        return i;
+    }
+    let candidates = lines
+        .iter()
+        .take(end)
+        .skip(start)
+        .enumerate()
+        .filter(|(_, line)| plausible_title_line(line.trim()))
+        .map(|(offset, line)| (start + offset, line.trim().chars().count()));
+    match candidates.max_by_key(|(_, len)| *len) {
+        Some((i, _)) => i,
+        None => start,
+    }
+}
+
+/// Decide whether `next` continues a wrapped title line.
+fn title_continues(title: &str, next: &str) -> bool {
+    let next = next.trim();
+    if next.chars().count() < 4
+        || looks_like_header_boilerplate(next)
+        || looks_like_affiliation(next)
+        || looks_like_date(next)
+        || next.starts_with('#')
+        || is_header_stop(next)
+    {
+        return false;
+    }
+    // ALL-CAPS wrapped titles (common for graphics papers) carry on.
+    let letters = next.chars().filter(|c| c.is_alphabetic()).count();
+    let upper = next.chars().filter(|c| c.is_uppercase()).count();
+    if letters >= 8 && upper * 10 >= letters * 9 {
+        return true;
+    }
+    // Otherwise only when the previous line visibly dangles ("... for").
+    let prev = title.trim_end().to_lowercase();
+    if prev.ends_with('-') || prev.ends_with(',') {
+        return true;
+    }
+    const CONNECTORS: &[&str] = &[
+        "for", "of", "and", "the", "in", "on", "with", "via", "to", "from", "by", "using",
+        "through", "across", "under", "over", "into", "a", "an", "or", "as", "at", "without",
+        "toward", "towards", "between", "within", "beyond", "against",
+    ];
+    prev.split(|c: char| !c.is_alphanumeric())
+        .rfind(|w| !w.is_empty())
+        .is_some_and(|w| CONNECTORS.contains(&w))
 }
 
 fn looks_like_affiliation(line: &str) -> bool {
@@ -672,6 +804,15 @@ fn is_pdf(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Where a partial PDF download lives between attempts.  arXiv throttles
+/// large PDFs, so a failed transfer must survive and resume (`curl -C -`)
+/// instead of restarting from byte 0.
+fn partial_path(target: &Path) -> PathBuf {
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    target.with_file_name(name)
+}
+
 fn download_file(url: &str, target: &Path) -> Result<()> {
     if is_pdf(target) {
         return Ok(());
@@ -679,45 +820,74 @@ fn download_file(url: &str, target: &Path) -> Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = target.with_extension(format!("pdf.tmp-{}", std::process::id()));
+    let part = partial_path(target);
     let program = curl_program();
-    let output = Command::new(&program)
-        .args([
+    // No short hard cap: a 20 MB arXiv PDF at a throttled rate easily needs
+    // more than 180 s.  Stall detection (`--speed-limit`/`--speed-time`)
+    // aborts genuinely dead transfers much sooner.
+    let max_time = std::env::var("PAPERLIT_CURL_MAX_TIME").unwrap_or_else(|_| "3600".to_string());
+    let mut resume = part.metadata().map(|m| m.len()).unwrap_or(0) > 0;
+    let mut last_error = String::new();
+
+    for _attempt in 1..=2u32 {
+        let mut cmd = Command::new(&program);
+        cmd.args([
             "--fail",
             "--location",
             "--silent",
             "--show-error",
             "--retry",
-            "2",
+            "3",
+            "--retry-delay",
+            "5",
+            "--retry-connrefused",
             "--max-time",
-            "180",
+            &max_time,
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "120",
             "--user-agent",
             HTTP_USER_AGENT,
-            "--output",
-        ])
-        .arg(&tmp)
-        .arg(url)
-        .output()
-        .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
-    if !output.status.success() {
-        let _ = fs::remove_file(&tmp);
-        return Err(fail(
-            5,
-            format!(
-                "{program} failed for {url}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        ));
+        ]);
+        if resume {
+            cmd.args(["-C", "-"]);
+        }
+        let output = cmd
+            .arg("--output")
+            .arg(&part)
+            .arg(url)
+            .output()
+            .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
+        if output.status.success() {
+            if !is_pdf(&part) {
+                let _ = fs::remove_file(&part);
+                return Err(fail(
+                    5,
+                    format!("{url} did not return a PDF (server may require login)"),
+                ));
+            }
+            fs::rename(&part, target)?;
+            return Ok(());
+        }
+        let code = output.status.code();
+        last_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        // curl exit 33: the server does not support byte ranges.  Drop the
+        // partial and start over once.
+        if resume && code == Some(33) {
+            let _ = fs::remove_file(&part);
+            resume = false;
+            continue;
+        }
+        break;
     }
-    if !is_pdf(&tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(fail(
-            5,
-            format!("{url} did not return a PDF (server may require login)"),
-        ));
-    }
-    fs::rename(&tmp, target)?;
-    Ok(())
+    Err(fail(
+        5,
+        format!(
+            "{program} failed for {url}: {last_error} (partial kept at {})",
+            part.display()
+        ),
+    ))
 }
 
 fn json_pdf_url(value: &Value) -> Option<String> {
@@ -846,8 +1016,12 @@ fn fetch_pdf_to(
         return Ok(None);
     }
     let mut last_error = None;
-    for url in urls {
-        match download_file(&url, target) {
+    for (i, url) in urls.iter().enumerate() {
+        // A partial from a different URL is not the same file: restart.
+        if i > 0 {
+            let _ = fs::remove_file(partial_path(target));
+        }
+        match download_file(url, target) {
             Ok(()) => return Ok(Some(target.to_path_buf())),
             Err(err) => last_error = Some(err),
         }
@@ -1411,6 +1585,79 @@ fn curate_impl(conn: &mut rusqlite::Connection, work_id: &str, from_promote: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parsed_title(id: &str, text: &str) -> String {
+        let mut r = RemoteResult::new("alphaxiv", id);
+        parse_paper_text(&mut r, text);
+        r.title
+    }
+
+    #[test]
+    fn title_skips_publisher_boilerplate() {
+        // Real alphaXiv extracts: "arXiv preprint" precedes the title, and the
+        // title wraps over two ALL-CAPS lines.
+        let text = "alphaXiv: https://www.alphaxiv.org/abs/2612.03104\n\n\
+arXiv preprint\n\
+VFOM-GS: VOLUMETRIC FOURIER OPACITY MAPS FOR\n\
+RELIGHTABLE GAUSSIAN SMOKE RECONSTRUCTION\n\
+Youchen Xie\n1\n, Yuefan Shen\n2\n, Kui Wu\n2\n1\nNanjing University\n";
+        assert_eq!(
+            parsed_title("2612.03104", text),
+            "VFOM-GS: VOLUMETRIC FOURIER OPACITY MAPS FOR RELIGHTABLE GAUSSIAN SMOKE RECONSTRUCTION"
+        );
+    }
+
+    #[test]
+    fn title_skips_journal_header_and_github_link() {
+        let text = "alphaXiv: https://www.alphaxiv.org/abs/2607.13695\n\n\
+Eurographics Symposium on Rendering 2026\n\
+I. Gkioulekas and A. Jarabo\n\
+(Guest Editors)\n\
+COMPUTER GRAPHICS forum\n\
+Volume 45 (2026), Number 4\n\
+Volumetric Inverse Rendering via Neural Radiative Transfer\n\
+Ntumba Elie Nsampi\n1\n, Adarsh Djeacoumar\n1\n1\n\
+Max-Planck-Institut für Informatik\n";
+        assert_eq!(
+            parsed_title("2607.13695", text),
+            "Volumetric Inverse Rendering via Neural Radiative Transfer"
+        );
+
+        let text = "alphaXiv: https://www.alphaxiv.org/abs/2612.01843\n\
+GitHub: https://github.com/cgtuebingen/Fire-Bust3r\n\n\
+Fire-Bust3r: Learning to Reconstruct and Resimulate Fire from a Single Video\n\
+Tobias Sautter Jan-Niklas Dihlmann Hendrik P. A. Lensch\n\
+University of Tübingen\n";
+        assert_eq!(
+            parsed_title("2612.01843", text),
+            "Fire-Bust3r: Learning to Reconstruct and Resimulate Fire from a Single Video"
+        );
+    }
+
+    #[test]
+    fn title_ignores_body_headings_after_abstract() {
+        // This report has no header heading; its first "# " is a figure caption
+        // deep in the body, which used to become the title.
+        let text = "alphaXiv: https://www.alphaxiv.org/abs/2611.16650\n\n\
+Learning the Missing Derivative: Neural Multiple-Scattering Operators for\n\
+Inverse Volume Rendering\n\
+Sipeng Chen Shibo Li\n\
+Florida State University\n\
+Figure 1. Relighting a cloud under novel illumination\n\
+Abstract\n\
+We present a method.\n\
+# family τ traj. scope generic cosine r\n";
+        assert_eq!(
+            parsed_title("2611.16650", text),
+            "Learning the Missing Derivative: Neural Multiple-Scattering Operators for Inverse Volume Rendering"
+        );
+    }
+
+    #[test]
+    fn title_prefers_markdown_heading() {
+        let text = "# Remote FGF Paper\nAlice Example, Bob Example\n2026-10-29 · 3 citations\n";
+        assert_eq!(parsed_title("2610.40113", text), "Remote FGF Paper");
+    }
 
     #[test]
     fn parses_remote_refs() {

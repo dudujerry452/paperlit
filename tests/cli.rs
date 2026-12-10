@@ -1008,3 +1008,158 @@ fn grab_writes_a_plain_directory_and_never_the_catalog() {
     let out = run_env(&data, &["grab", "not an id"], &extra);
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn link_title_replaces_extracted_title_and_keeps_old_alias() {
+    let (_tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+
+    let out = run_ok(
+        &data,
+        &[
+            "link",
+            "guo2019fgf",
+            "--title",
+            "VFOM-GS: Volumetric Fourier Opacity Maps",
+            "--json",
+        ],
+    );
+    let work = json(&out);
+    assert_eq!(work["title"], "VFOM-GS: Volumetric Fourier Opacity Maps");
+
+    // New title is searchable and displayed.
+    let out = run_ok(&data, &["find", "VFOM-GS", "--json"]);
+    assert_eq!(
+        json(&out)[0]["title"],
+        "VFOM-GS: Volumetric Fourier Opacity Maps"
+    );
+    let out = run_ok(&data, &["get", "guo2019fgf", "--json"]);
+    assert_eq!(
+        json(&out)["work"]["title"],
+        "VFOM-GS: Volumetric Fourier Opacity Maps"
+    );
+
+    // The old title survives as `title-old`, so nothing becomes unfindable.
+    let out = run_ok(&data, &["find", "Fractional Gaussian", "--json"]);
+    assert_eq!(json(&out)[0]["work_id"], "guo2019fgf");
+
+    // group show prints the corrected title.
+    run_ok(
+        &data,
+        &["group", "add", "FGF", "--description", "fgf reading"],
+    );
+    run_ok(&data, &["group", "add-work", "FGF", "guo2019fgf"]);
+    let out = run_ok(&data, &["group", "show", "FGF", "--json"]);
+    assert_eq!(
+        json(&out)["works"][0]["title"],
+        "VFOM-GS: Volumetric Fourier Opacity Maps"
+    );
+
+    // Empty titles are rejected.
+    let out = run(&data, &["link", "guo2019fgf", "--title", "  "]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+fn fake_curl_resume(dir: &Path, log: &Path, mode: &str) -> PathBuf {
+    let script = dir.join(format!("curl-{mode}.sh"));
+    let body = format!(
+        r#"#!/bin/sh
+out=""
+prev=""
+resume=0
+for arg in "$@"; do
+  if [ "$arg" = "-C" ]; then resume=1; fi
+  if [ "$prev" = "--output" ]; then out="$arg"; fi
+  prev="$arg"
+done
+[ -n "$out" ] || {{ echo "missing --output" >&2; exit 1; }}
+echo "$*" >> "{log}"
+if [ "{mode}" = "norange" ] && [ "$resume" = "1" ]; then
+  echo "server does not support ranges" >&2
+  exit 33
+fi
+if [ "{mode}" = "append" ] && [ "$resume" = "0" ]; then
+  echo "expected -C - for a partial download" >&2
+  exit 1
+fi
+if [ "$resume" = "1" ]; then
+  printf '%% paperlit resumed padding padding padding\n' >> "$out"
+else
+  printf '%%PDF-1.4\n' > "$out"
+fi
+i=0
+while [ "$i" -lt 120 ]; do
+  printf '%% more padding padding\n' >> "$out"
+  i=$((i + 1))
+done
+"#,
+        log = log.display(),
+        mode = mode
+    );
+    fs::write(&script, body).unwrap();
+    make_executable(&script);
+    script
+}
+
+fn grab_with_resume(tmp: &Path, data: &Path, dest: &Path, mode: &str) -> (PathBuf, PathBuf) {
+    let dir = dest.join("alphaxiv/2610.40113");
+    fs::create_dir_all(&dir).unwrap();
+    let mut partial = b"%PDF-1.4\n".to_vec();
+    partial.extend(std::iter::repeat(b'x').take(700));
+    fs::write(dir.join("paper.pdf.part"), partial).unwrap();
+    let log = tmp.join(format!("curl-{mode}.log"));
+    let curl = fake_curl_resume(tmp, &log, mode);
+    let extra = vec![
+        ("PAPERLIT_ORX", fake_orx(tmp).to_string_lossy().into_owned()),
+        ("PAPERLIT_CURL", curl.to_string_lossy().into_owned()),
+        (
+            "PAPERLIT_PDF2MD",
+            fake_pdf_helper(tmp).to_string_lossy().into_owned(),
+        ),
+        ("FAKE_ORX_MODE", "ok".to_string()),
+    ];
+    let out = run_env(
+        data,
+        &[
+            "grab",
+            "alphaxiv:2610.40113",
+            "--dest",
+            dest.to_str().unwrap(),
+            "--json",
+        ],
+        &extra,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (dir, log)
+}
+
+#[test]
+fn grab_resumes_partial_pdf_downloads() {
+    let (tmp, _corpus, data) = fixture();
+    let dest = tmp.path().join("grab-resume");
+    let (dir, log) = grab_with_resume(tmp.path(), &data, &dest, "append");
+    let pdf = fs::read(dir.join("paper.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    assert!(pdf.len() > 1000);
+    assert!(
+        !dir.join("paper.pdf.part").exists(),
+        "partial must be renamed"
+    );
+    let args = fs::read_to_string(log).unwrap();
+    assert!(args.contains("-C -"), "resume flag missing: {args}");
+}
+
+#[test]
+fn grab_restarts_when_server_ignores_ranges() {
+    let (tmp, _corpus, data) = fixture();
+    let dest = tmp.path().join("grab-norange");
+    let (dir, _log) = grab_with_resume(tmp.path(), &data, &dest, "norange");
+    let pdf = fs::read(dir.join("paper.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    assert!(pdf.len() > 1000);
+}

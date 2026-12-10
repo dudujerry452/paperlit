@@ -93,7 +93,7 @@ paperlit model-info [--model-dir DIR] [--json]
 
 paperlit doctor [--json]
 paperlit stats [--json]
-paperlit link <work_id> --doi/--arxiv/--alias/--file ... [--json]
+paperlit link <work_id> --title/--doi/--arxiv/--alias/--file ... [--json]
 paperlit version [--json]
 ```
 
@@ -188,6 +188,12 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
   - 写 `events(action=promote)`；已有旧 promote 再次执行时会补 PDF/派生文本
 - PDF 下载失败（闭源、登录墙、Cloudflare 等）不会阻断 promote：保留远端文本并
   在 stderr 给出 warning。测试可用 `PAPERLIT_CURL=<fake-script>` 离线注入。
+- 下载抗限速：写 `<pdf>.part`，中断后保留并用 `curl -C -` 续传；服务器不支持
+  range（curl 33）时自动重下一次；`--max-time` 默认 3600s，并启用
+  `--speed-limit 1024 --speed-time 120`（`PAPERLIT_CURL_MAX_TIME` 可覆盖）。
+- 标题抽取错误（如 `arXiv preprint`、期刊头、`GitHub:` 链接）用
+  `paperlit link <work_id> --title "<正确标题>"` 修正；旧标题自动保留为
+  `title-old` 别名，`find` 仍然命中，`group show` 显示新标题。
 - `promote --curate` / `curate <work_id>` 显式转 `curated`；`origin` 保留。
 - `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
 - 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。

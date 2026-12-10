@@ -500,6 +500,7 @@ pub fn stats(cfg: &Config) -> Result<StatsReport> {
 
 #[derive(Debug, Clone, Default)]
 pub struct LinkOptions {
+    pub title: Option<String>,
     pub doi: Option<String>,
     pub arxiv: Option<String>,
     pub aliases: Vec<String>,
@@ -524,6 +525,30 @@ pub fn link(cfg: &Config, work_id: &str, opts: &LinkOptions) -> Result<Work> {
     let tx = conn.transaction()?;
     let ts = now();
     let mut detail = serde_json::Map::new();
+
+    // Fixing a bad extracted title (e.g. "arXiv preprint") is an explicit
+    // metadata edit: keep the old title as an alias so it stays searchable.
+    if let Some(raw) = &opts.title {
+        let title = raw.trim();
+        if title.is_empty() {
+            anyhow::bail!("title must not be empty");
+        }
+        let old: String = tx.query_row(
+            "SELECT title FROM works WHERE work_id=?1",
+            params![work_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE works SET title=?2, title_norm=?3, updated_at=?4 WHERE work_id=?1",
+            params![work_id, title, text::normalize(title), ts],
+        )?;
+        insert_alias(&tx, work_id, title, "title")?;
+        if !old.trim().is_empty() && text::normalize(&old) != text::normalize(title) {
+            insert_alias(&tx, work_id, &old, "title-old")?;
+            detail.insert("old_title".into(), serde_json::Value::String(old));
+        }
+        detail.insert("title".into(), serde_json::Value::String(title.into()));
+    }
 
     if let Some(raw) = &opts.doi {
         let doi = text::normalize_doi(raw);

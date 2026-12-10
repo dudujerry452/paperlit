@@ -105,6 +105,7 @@
 - **FR-CAT-5** ingest 默认不改动、不移动、不删除原文件；`--dry-run` 无副作用。
 - **FR-CAT-6** 支持多版本/补充材料挂同一个 work。
 - **FR-CAT-7** 支持 `aliases`：简称、中文名、旧文件名、标题变体。
+- **FR-CAT-8** `link <work_id> --title <text>` 可显式修正抽取错误的标题；旧标题保留为 `title-old` 别名，FTS 重建。
 
 ### FR-EXACT：精确查询
 
@@ -185,9 +186,12 @@
 - **FR-REMOTE-1** 包装 `orx discover` / `orx paper`，解析 JSON/文本结果。
 - **FR-REMOTE-2** 远端结果默认只读，不写 catalog；`promote` 时才落盘到 `remote/`。
 - **FR-REMOTE-3** 远端元数据/文本由 `orx` 获取；`promote` 可用 `curl` 下载 PDF。本地 `find/search/get` 必须离线可用。
+  - 下载写 `<pdf>.part`，失败保留并用 `curl -C -` 续传；服务器不支持 range（curl 33）时重试一次从头下载。
+  - `--max-time` 默认 3600s，另用 `--speed-limit 1024 --speed-time 120` 中止真正停顿的传输；`PAPERLIT_CURL_MAX_TIME` 可覆盖。
 - **FR-REMOTE-4** 远端结果必须保留 `source`、`id`、标题、时间等元数据。
 - **FR-REMOTE-5** 网络失败要区分“无结果”和“请求失败”。
 - **FR-REMOTE-6** `paperlit` 不实现远端检索算法。
+- **FR-REMOTE-7** 标题抽取只在 header 区域找标题：跳过 `arXiv preprint`、期刊头、`GitHub:`/URL 行，拼接换行的标题，且不采用正文里的 `# ` 图注。
 
 ### FR-MODEL：模型分发与管理
 
@@ -234,7 +238,7 @@ paperlit group remove-work <name> <work_id> [--json]
 paperlit doctor [--json]
 paperlit stats [--json]
 paperlit reindex [--semantic|--exact] [--json]
-paperlit link <work_id> --doi/--arxiv/--alias/--file ...
+paperlit link <work_id> --title/--doi/--arxiv/--alias/--file ...
 paperlit model fetch [--dest <dir>] [--json]
 paperlit model-info [--json]
 paperlit version

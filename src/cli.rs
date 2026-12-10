@@ -169,6 +169,9 @@ pub enum Command {
     /// Attach metadata or a file to an existing work.
     Link {
         work_id: String,
+        /// Correct/replace the displayed title (old title kept as an alias).
+        #[arg(long)]
+        title: Option<String>,
         #[arg(long)]
         doi: Option<String>,
         #[arg(long)]
@@ -503,6 +506,7 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Command::Link {
             work_id,
+            title,
             doi,
             arxiv,
             aliases,
@@ -513,6 +517,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 &cfg,
                 &work_id,
                 &LinkOptions {
+                    title,
                     doi,
                     arxiv,
                     aliases,

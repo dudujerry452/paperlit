@@ -142,6 +142,9 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 ```
 
 - `promote` 会尝试下载 PDF；如果远端英文文本只有摘要，会用 PDF 转 Markdown。
+- PDF 下载会写 `.part` 并续传；失败只 warning，别因此声称有全文。
+- 标题抽取错误（`arXiv preprint`、期刊头、`GitHub:` 链接等）用
+  `"$PL" link <work_id> --title "<正确标题>"` 修正；旧标题保留为别名，`group show` 会显示新标题。
 - `grab` 落盘不等于 promote：`/tmp/paperlit-grab` 的内容不是 catalog 资产，不得用 `[LOCAL·*]` 标签。
 - PDF 下载失败不阻断入库，但会 warning；不要因此声称有全文。
 - `origin` 永远保留 `remote:<source>:<id>`，curate 也不改写。
