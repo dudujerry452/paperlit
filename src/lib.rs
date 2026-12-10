@@ -10,6 +10,7 @@ pub mod config;
 pub mod convert;
 pub mod db;
 pub mod error;
+pub mod groups;
 pub mod ingest;
 pub mod maintenance;
 pub mod metadata;

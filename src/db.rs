@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::model::{AliasRecord, FileRecord, Kind, Work};
-use crate::schema::{CREATE_SQL, SCHEMA_VERSION};
+use crate::schema::{CREATE_SQL, GROUPS_SQL, SCHEMA_VERSION};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -56,6 +56,26 @@ pub fn open_optional_rw(path: &Path) -> Result<Option<Connection>> {
     Ok(Some(conn))
 }
 
+/// Open an existing catalog for writing and bring its schema up to date.
+/// `group` mutates an existing catalog, so unlike `link` it cannot assume the
+/// caller already ran `init`/`ingest`.
+pub fn open_optional_rw_migrated(path: &Path) -> Result<Option<Connection>> {
+    let Some(conn) = open_optional_rw(path)? else {
+        return Ok(None);
+    };
+    migrate(&conn)?;
+    Ok(Some(conn))
+}
+
+fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        params![name],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
 fn configure(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
@@ -74,6 +94,11 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if version == 0 {
         conn.execute_batch(CREATE_SQL)?;
+    }
+    if version < 2 {
+        conn.execute_batch(GROUPS_SQL)?;
+    }
+    if version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
@@ -189,6 +214,22 @@ pub fn load_work(conn: &Connection, work_id: &str) -> Result<Option<Work>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
+    // A v1 catalog opened read-only has no `groups` table yet; tolerate it so
+    // `find`/`read` keep working until the next `init`/`ingest` migrates.
+    let groups = if table_exists(conn, "groups")? {
+        let mut groups_stmt = conn.prepare(
+            "SELECT g.name FROM work_groups wg
+             JOIN groups g ON g.group_id = wg.group_id
+             WHERE wg.work_id = ?1 ORDER BY g.name_norm",
+        )?;
+        let rows = groups_stmt
+            .query_map(params![work_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    } else {
+        Vec::new()
+    };
+
     Ok(Some(Work {
         work_id,
         kind: Kind::parse(&kind).unwrap_or(Kind::Paper),
@@ -202,6 +243,7 @@ pub fn load_work(conn: &Connection, work_id: &str) -> Result<Option<Work>> {
         authors,
         aliases,
         files,
+        groups,
     }))
 }
 

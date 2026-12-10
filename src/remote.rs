@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -521,6 +521,24 @@ fn report_path(cfg: &Config, source: &str, id: &str) -> PathBuf {
         .join(format!("{}.md", safe_id(id)))
 }
 
+fn render_body(r: &RemoteResult) -> String {
+    let mut out = String::new();
+    if let Some(report) = &r.report {
+        out.push_str(report.trim());
+        out.push('\n');
+    } else {
+        if let Some(abstract_text) = &r.abstract_text {
+            out.push_str(abstract_text.trim());
+            out.push_str("\n\n");
+        }
+        for snippet in &r.snippets {
+            out.push_str(snippet.trim());
+            out.push_str("\n\n");
+        }
+    }
+    out
+}
+
 fn render_report(r: &RemoteResult) -> String {
     let mut out = String::new();
     out.push_str("---\n");
@@ -541,19 +559,7 @@ fn render_report(r: &RemoteResult) -> String {
     }
     out.push_str(&format!("origin: {}\n", r.provenance));
     out.push_str("---\n\n");
-    if let Some(report) = &r.report {
-        out.push_str(report.trim());
-        out.push('\n');
-    } else {
-        if let Some(abstract_text) = &r.abstract_text {
-            out.push_str(abstract_text.trim());
-            out.push_str("\n\n");
-        }
-        for snippet in &r.snippets {
-            out.push_str(snippet.trim());
-            out.push_str("\n\n");
-        }
-    }
+    out.push_str(&render_body(r));
     out
 }
 
@@ -821,9 +827,19 @@ fn fetch_pdf(
     id: &str,
     result: &RemoteResult,
 ) -> Result<Option<PathBuf>> {
-    let target = pdf_target(cfg, source, id);
-    if is_pdf(&target) {
-        return Ok(Some(target));
+    fetch_pdf_to(source, id, result, &pdf_target(cfg, source, id))
+}
+
+/// Same as [`fetch_pdf`] but writes to an explicit target path, so `grab` can
+/// reuse the whole resolution/download chain without touching the data dir.
+fn fetch_pdf_to(
+    source: &str,
+    id: &str,
+    result: &RemoteResult,
+    target: &Path,
+) -> Result<Option<PathBuf>> {
+    if is_pdf(target) {
+        return Ok(Some(target.to_path_buf()));
     }
     let urls = resolve_pdf_urls(source, id, result)?;
     if urls.is_empty() {
@@ -831,8 +847,8 @@ fn fetch_pdf(
     }
     let mut last_error = None;
     for url in urls {
-        match download_file(&url, &target) {
-            Ok(()) => return Ok(Some(target)),
+        match download_file(&url, target) {
+            Ok(()) => return Ok(Some(target.to_path_buf())),
             Err(err) => last_error = Some(err),
         }
     }
@@ -1220,6 +1236,138 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
     tx.commit()?;
     db::rebuild_fts(&conn)?;
     load_work(&conn, &work_id)?.ok_or_else(|| not_found(format!("work {work_id} disappeared")))
+}
+
+// ---------------------------------------------------------------- grab ----
+
+/// One grabbed paper: files live under `<dest>/<source>/<id>/` and nothing is
+/// written to the catalog.
+#[derive(Debug, Clone, Serialize)]
+pub struct GrabResult {
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub year: Option<i64>,
+    pub doi: Option<String>,
+    pub arxiv_id: Option<String>,
+    pub origin: String,
+    pub label: String,
+    pub dir: PathBuf,
+    pub pdf: Option<PathBuf>,
+    pub md: Option<PathBuf>,
+    pub report: PathBuf,
+    pub text_quality: Option<String>,
+    pub abstract_only: bool,
+}
+
+/// Default grab destination: `PAPERLIT_GRAB_DIR`, else `/tmp/paperlit-grab`.
+pub fn grab_dir() -> PathBuf {
+    std::env::var_os("PAPERLIT_GRAB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/paperlit-grab"))
+}
+
+fn assess_md(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let pages = convert::count_pages(&text);
+    let (_, quality) = convert::assess_quality(&text, pages);
+    quality
+}
+
+/// When there is no usable PDF, keep a Markdown copy of the remote full text.
+/// Abstract-only reports are not pretending to be full text: `report.md`
+/// already holds the abstract and `md` stays `None`.
+fn fallback_md(
+    result: &RemoteResult,
+    abstract_only: bool,
+    target: &Path,
+) -> Result<Option<PathBuf>> {
+    if target.exists() {
+        return Ok(Some(target.to_path_buf()));
+    }
+    if abstract_only {
+        return Ok(None);
+    }
+    write_atomic(target, render_body(result).as_bytes())?;
+    Ok(Some(target.to_path_buf()))
+}
+
+/// Fetch a remote paper's assets (PDF + Markdown + report) into a plain
+/// directory.  Reuses the promote pipeline, including its fallbacks, but never
+/// touches the catalog: no `work_id`, no `files`/`events`, no FTS rebuild, and
+/// no `init` requirement.
+pub fn grab(remote_id: &str, dest: Option<&Path>) -> Result<GrabResult> {
+    let (source, id) = match parse_remote_ref(remote_id) {
+        Some((Some(source), id)) => (source, id),
+        Some((None, id)) => (detect_source(&id), id),
+        None => {
+            return Err(fail(
+                2,
+                format!(
+                    "not a remote id: {remote_id:?} (use source:id, DOI, arXiv id, W…, or PMID)"
+                ),
+            ))
+        }
+    };
+    let dest = dest.map(Path::to_path_buf).unwrap_or_else(grab_dir);
+    let dir = dest.join(&source).join(safe_id(&id));
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+
+    let result = fetch_paper(&source, &id)?;
+    let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
+
+    let report = dir.join("report.md");
+    if !report.exists() {
+        write_atomic(&report, render_report(&result).as_bytes())?;
+    }
+
+    let pdf_path = dir.join("paper.pdf");
+    let pdf = match fetch_pdf_to(&source, &id, &result, &pdf_path) {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("warning: PDF download skipped: {err}");
+            None
+        }
+    };
+
+    let md_path = dir.join("paper.md");
+    let md = if md_path.exists() {
+        Some(md_path)
+    } else if let Some(pdf) = &pdf {
+        match convert::convert_pdf(pdf, &md_path) {
+            Ok(text) => Some(text.path),
+            Err(err) => {
+                eprintln!("warning: PDF conversion skipped: {err}");
+                fallback_md(&result, abstract_only, &md_path)?
+            }
+        }
+    } else {
+        if abstract_only {
+            eprintln!("warning: no full text available; report.md holds the abstract only");
+        }
+        fallback_md(&result, abstract_only, &md_path)?
+    };
+    let text_quality = match &md {
+        Some(path) => assess_md(path),
+        None => Some("abstract-only".to_string()),
+    };
+
+    Ok(GrabResult {
+        label: result.label.clone(),
+        origin: result.provenance.clone(),
+        source,
+        id,
+        title: result.title,
+        year: result.year,
+        doi: result.doi,
+        arxiv_id: result.arxiv_id,
+        dir,
+        pdf,
+        md,
+        report,
+        text_quality,
+        abstract_only,
+    })
 }
 
 pub fn curate(cfg: &Config, work_id: &str) -> Result<Work> {

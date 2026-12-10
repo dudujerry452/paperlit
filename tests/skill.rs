@@ -39,6 +39,9 @@ fn skill_encodes_local_first_contract() {
         "paperlit search",
         "paperlit read",
         "paperlit remote",
+        "paperlit grab",
+        "group add",
+        "未入库",
         "promote",
         "curate",
         "[REMOTE·",
@@ -73,6 +76,8 @@ fn agents_md_repeats_hard_rules() {
         "origin",
         "coverage",
         "不要修改 `~/papers`",
+        "不是入库",
+        "分组",
     ] {
         assert!(AGENTS.contains(needle), "AGENTS.md missing {needle}");
     }

@@ -62,6 +62,8 @@ pub struct Work {
     pub authors: Vec<String>,
     pub aliases: Vec<AliasRecord>,
     pub files: Vec<FileRecord>,
+    /// Group names this work belongs to (FR-GROUP), sorted.
+    pub groups: Vec<String>,
 }
 
 impl Work {

@@ -1,6 +1,6 @@
 ---
 name: paperlit
-description: 本地文献优先检索契约。回答任何论文/文献问题前，先运行 `paperlit find`（精确）和/或 `paperlit search`（语义）查本地；本地明确没有才用 `paperlit remote`，远端结果必须标 `[REMOTE]`；绝不自动 promote。适用于论文查找、概念/跨语言检索、定位本地 PDF 与笔记、判断某篇论文是否已在本地库。
+description: 本地文献优先检索契约。回答任何论文/文献问题前，先运行 `paperlit find`（精确）和/或 `paperlit search`（语义）查本地；本地明确没有才用 `paperlit remote`，远端结果必须标 `[REMOTE]`；`grab` 只把远端 PDF/Markdown 抓到 /tmp 不入库；绝不自动 promote。适用于论文查找、概念/跨语言检索、定位本地 PDF 与笔记、判断某篇论文是否已在本地库。
 license: MIT
 compatibility: 需要 paperlit CLI。Nix 安装版在 PATH 上并自带模型与 ONNX Runtime；开发版用 ~/paperlit/bin/paperlit，语义命令需要 nix develop。
 ---
@@ -19,7 +19,8 @@ else
 fi
 ```
 
-- `find` / `read` / `get` / `remote` / `promote` / `curate` 可直接用 `$PL`。
+- `find` / `read` / `get` / `remote` / `grab` / `promote` / `curate` / `group` 可直接用 `$PL`。
+- `grab` 需要 `orx`（取元数据、找 PDF），但不需要 catalog。
 - `search` / `reindex --semantic` 需要 ONNX Runtime：
   - Nix 安装版直接运行 `"$PL" search ...`（wrapper 已设置 `ORT_DYLIB_PATH`）。
   - 开发版若提示 `ORT_DYLIB_PATH`，用：
@@ -99,6 +100,37 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 退出码 `3`：远端无结果；`5`：网络/请求失败。两者必须区分。
 - 远端结果默认只读，不写入 catalog。
 
+## 4.5 抓取到临时目录（grab，不入库）
+
+`remote` 只给题录。想在本地直接看某篇远端论文的 PDF/Markdown、但还**不打算入库**时用 `paperlit grab`：
+
+```sh
+"$PL" grab <source:id> [--dest <dir>] [--json]
+```
+
+- 输入与 `promote` 相同：`source:id` / DOI / arXiv / OpenAlex `W…` / PMID；**不接受自然语言检索词**——先 `remote` 拿到 id，再 `grab`。
+- 默认写入 `$PAPERLIT_GRAB_DIR` 或 `/tmp/paperlit-grab/<source>/<id>/`：
+  `report.md`（题录+摘要）、`paper.pdf`（若远端有 OA PDF）、`paper.md`（PDF 转换或远端全文）。
+- 复用 promote 的回退链：远端文本只有摘要时用 PDF 转 Markdown；PDF 下载/转换失败只 warning，不阻断。
+- **完全不写 catalog**：不建 `work_id`、不写 `works/files/events`、不重建索引，也不需要 `init`。
+- 输出仍是 `[REMOTE·<source>]` 语义，并注明“未入库”。要入库必须另行 `promote`/`curate`。
+- 退出码：`2` id 非法，`5` 网络/请求失败。
+
+## 4.6 分组（group，只是组织层）
+
+```sh
+"$PL" group add <name> --description "<text>"
+"$PL" group list [--json]
+"$PL" group show <name> [--json]
+"$PL" group add-work <name> <work_id>
+"$PL" group remove-work <name> <work_id>
+"$PL" group rm <name>
+```
+
+- 每个组有 `name` 和 `description`；一个 work 可属于多个组。
+- 分组不改变 `status`/`origin`，不影响 `find`/`search`/`read` 的排序或过滤，也不触发 promote/curate。
+- `group rm` 只删组和成员关系，不删 work；不修改 `~/papers`。
+
 ## 5. promote/curate 只能由用户显式要求
 
 禁止自动 promote，禁止因为“结果看起来相关”就入库。
@@ -110,6 +142,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 ```
 
 - `promote` 会尝试下载 PDF；如果远端英文文本只有摘要，会用 PDF 转 Markdown。
+- `grab` 落盘不等于 promote：`/tmp/paperlit-grab` 的内容不是 catalog 资产，不得用 `[LOCAL·*]` 标签。
 - PDF 下载失败不阻断入库，但会 warning；不要因此声称有全文。
 - `origin` 永远保留 `remote:<source>:<id>`，curate 也不改写。
 - promote 后标签是 `[LOCAL·promoted]`，不是 `[LOCAL·curated]`。
@@ -143,4 +176,8 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 
 “把这篇远端论文收进本地库”
   → 用户明确要求后才 promote / curate
+
+“先抓下来看看 PDF，不急着入库”
+  → remote "..." --json              → 得到 alphaxiv:2610.40113
+  → grab alphaxiv:2610.40113 --json  → /tmp/paperlit-grab/...（未入库）
 ```

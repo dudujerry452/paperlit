@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::error::unavailable;
+use crate::groups;
 use crate::ingest::{self, IngestOptions};
 use crate::maintenance::{self, LinkOptions};
 use crate::query::{self, FindOptions};
@@ -129,6 +130,21 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Fetch a remote paper's PDF + Markdown into a plain directory (no catalog write).
+    Grab {
+        /// Remote id: source:id, DOI, arXiv id, OpenAlex W…, or PMID.
+        remote_id: String,
+        /// Destination root (default: $PAPERLIT_GRAB_DIR or /tmp/paperlit-grab).
+        #[arg(long)]
+        dest: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage paper groups (name + description, no retrieval effect).
+    Group {
+        #[command(subcommand)]
+        command: GroupCommand,
+    },
     /// Check missing text, orphans, duplicate hashes, alias conflicts.
     Doctor {
         #[arg(long)]
@@ -178,6 +194,49 @@ pub enum Command {
     },
     /// Print version and schema version.
     Version {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GroupCommand {
+    /// Create a group with a name and description.
+    Add {
+        name: String,
+        #[arg(long)]
+        description: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List groups with member counts.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a group's description and member works.
+    Show {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a group (works are kept).
+    Rm {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add an existing work to a group.
+    AddWork {
+        name: String,
+        work_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a work from a group.
+    RemoveWork {
+        name: String,
+        work_id: String,
         #[arg(long)]
         json: bool,
     },
@@ -615,6 +674,117 @@ pub fn run(cli: Cli) -> Result<()> {
                 println!("  status: {}", work.status);
             }
         }
+        Command::Grab {
+            remote_id,
+            dest,
+            json,
+        } => {
+            let grabbed = remote::grab(&remote_id, dest.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&grabbed)?);
+            } else {
+                println!(
+                    "{} {}  {}  (未入库)",
+                    grabbed.label, grabbed.id, grabbed.title
+                );
+                if let Some(year) = grabbed.year {
+                    println!("  year: {year}");
+                }
+                println!("  dir: {}", grabbed.dir.display());
+                match &grabbed.pdf {
+                    Some(path) => println!("  pdf: {}", path.display()),
+                    None => println!("  pdf: none"),
+                }
+                match &grabbed.md {
+                    Some(path) => println!("  md:  {}", path.display()),
+                    None => println!("  md:  none (abstract only)"),
+                }
+                println!("  report: {}", grabbed.report.display());
+                if let Some(quality) = &grabbed.text_quality {
+                    println!("  text_quality: {quality}");
+                }
+                println!("  note: grab 只写目录，不写入 catalog；要入库用 promote/curate");
+            }
+        }
+        Command::Group { command } => match command {
+            GroupCommand::Add {
+                name,
+                description,
+                json,
+            } => {
+                let group = groups::add(&cfg, &name, &description)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&group)?);
+                } else {
+                    println!("{}  {}  (0 works)", group.group_id, group.name);
+                    println!("  {}", group.description);
+                }
+            }
+            GroupCommand::List { json } => {
+                let all = groups::list(&cfg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&all)?);
+                } else if all.is_empty() {
+                    println!("no groups");
+                } else {
+                    print!("{}", groups::render_list(&all));
+                }
+            }
+            GroupCommand::Show { name, json } => {
+                let detail = groups::show(&cfg, &name)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&detail)?);
+                } else {
+                    println!("{}  {}", detail.group_id, detail.name);
+                    println!("  {}", detail.description);
+                    if detail.works.is_empty() {
+                        println!("  (no works)");
+                    }
+                    for w in &detail.works {
+                        println!("  {}  {}  [{}]", w.work_id, w.title, w.status);
+                    }
+                }
+            }
+            GroupCommand::Rm { name, json } => {
+                let group = groups::remove(&cfg, &name)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&group)?);
+                } else {
+                    println!(
+                        "removed {} {}  ({} memberships)",
+                        group.group_id, group.name, group.work_count
+                    );
+                }
+            }
+            GroupCommand::AddWork {
+                name,
+                work_id,
+                json,
+            } => {
+                let membership = groups::add_work(&cfg, &name, &work_id)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&membership)?);
+                } else if membership.changed {
+                    println!("added {} to {}", membership.work_id, membership.group);
+                } else {
+                    println!("{} is already in {}", membership.work_id, membership.group);
+                }
+            }
+            GroupCommand::RemoveWork {
+                name,
+                work_id,
+                json,
+            } => {
+                let membership = groups::remove_work(&cfg, &name, &work_id)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&membership)?);
+                } else if membership.changed {
+                    println!("removed {} from {}", membership.work_id, membership.group);
+                } else {
+                    println!("{} is not in {}", membership.work_id, membership.group);
+                }
+            }
+        },
         Command::ModelInfo { model_dir, json } => {
             print_model_info(model_dir.as_deref(), json)?;
         }

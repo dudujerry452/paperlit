@@ -28,7 +28,9 @@
 1. **精确搜索**：标题/作者/别名/DOI/arXiv/文件名，本地、确定性。
 2. **语义查询**：按意思搜索本地全文/笔记，支持中文 query 命中英文文献。
 3. **远端搜索**：由 `orx` 执行；`paperlit` 只负责调用、解析、标记来源。
-4. **agent skill**：把“本地优先、远端标注、禁止自动 promote”写成契约。
+4. **临时抓取**：`grab` 复用 promote 的抓取/转换回退链，把远端 PDF + Markdown 落到一个普通目录（默认 `/tmp/paperlit-grab`），不写 catalog。
+5. **论文分组**：组名 + description；把 work 加入/移出组，只是组织层。
+6. **agent skill**：把“本地优先、远端标注、禁止自动 promote”写成契约。
 
 ### 2.2 支撑能力
 
@@ -46,6 +48,8 @@
 - 不是 PDF 阅读器/编辑器、Zotero 替代品、聊天应用。
 - 不做云同步、多用户、权限系统。
 - 不自动把远端结果入库；promote 必须显式。
+- `grab` 只写临时目录，不写 catalog、不改 `status`/`origin`；它不是 promote。
+- 分组不参与检索排序/过滤，不做层级组、自动分组或 tag 合并。
 - v1 不做 Web UI；CLI 优先。
 - **v1 不做 OCR**；扫描版 PDF 标 `low_quality`。
 - v1 不要求 ANN/向量数据库；小规模暴力检索即可。
@@ -158,6 +162,24 @@
 - **FR-PROV-6** `promote`/`curate` 写 `events` 审计。
 - **FR-PROV-7** 禁止自动 promote。
 
+### FR-GROUP：论文分组
+
+- **FR-GROUP-1** 组由 `name`（唯一、大小写/宽度不敏感）+ `description` 组成；两者均非空。
+- **FR-GROUP-2** work ↔ group 为多对多；一个 work 可属于多个组。
+- **FR-GROUP-3** `group add/list/show/rm`、`group add-work/remove-work`；均支持 `--json`。
+- **FR-GROUP-4** 分组是纯组织层：不改 `status`/`origin`，不影响 `find`/`search`/`read` 的排序或过滤，不触发 promote/curate/ingest。
+- **FR-GROUP-5** `group rm` 只删组与成员关系，不删 work；不触碰 `~/papers`。
+- **FR-GROUP-6** 组信息随 `Work` JSON 输出（`groups: [name...]`）；写 `events` 审计。
+
+### FR-GRAB：临时抓取
+
+- **FR-GRAB-1** `grab <remote-id> [--dest <dir>] [--json]`；输入与 `promote` 相同（`source:id`/DOI/arXiv/OpenAlex `W…`/PMID），不接受自然语言检索词。
+- **FR-GRAB-2** 复用 promote 的抓取链与回退：`orx paper` → PDF URL 解析/下载 → 远端文本仅摘要时 PDF→Markdown；失败只 warning 不阻断。
+- **FR-GRAB-3** 输出目录默认 `$PAPERLIT_GRAB_DIR`，否则 `/tmp/paperlit-grab/<source>/<id>/`，包含 `report.md`、`paper.pdf`（若有）、`paper.md`（若有）。
+- **FR-GRAB-4** 不写 catalog：不建 `work_id`、不写 `works/files/events`、不重建 FTS/语义索引；不需要 `init`。
+- **FR-GRAB-5** 输出保留 `source`/`id`/`origin` 与 `[REMOTE·<source>]` 语义，并标明“未入库”。
+- **FR-GRAB-6** 已存在的 `paper.pdf`/`paper.md`/`report.md` 直接复用，不重复下载/转换。
+
 ### FR-REMOTE：远端检索（由 orx 执行）
 
 - **FR-REMOTE-1** 包装 `orx discover` / `orx paper`，解析 JSON/文本结果。
@@ -200,8 +222,15 @@ paperlit find <query> [--all] [--limit N] [--json]
 paperlit get <work_id> [--pdf|--md|--note] [--json]
 paperlit search <query> [--limit N] [--json]
 paperlit remote <query|id> [--json]
+paperlit grab <remote-id> [--dest <dir>] [--json]
 paperlit promote <remote-id> [--curate] [--json]
 paperlit curate <work_id>
+paperlit group add <name> --description <text> [--json]
+paperlit group list [--json]
+paperlit group show <name> [--json]
+paperlit group rm <name> [--json]
+paperlit group add-work <name> <work_id> [--json]
+paperlit group remove-work <name> <work_id> [--json]
 paperlit doctor [--json]
 paperlit stats [--json]
 paperlit reindex [--semantic|--exact] [--json]
@@ -358,6 +387,10 @@ chunks(
 )
 
 tags(work_id, tag)
+
+groups(group_id, name, name_norm, description, created_at, updated_at)
+work_groups(work_id, group_id, added_at)
+
 events(id, ts, action, work_id, detail_json)
 ```
 
@@ -369,6 +402,8 @@ events(id, ts, action, work_id, detail_json)
 - 语义索引只含 `status=curated AND text_status=available`。
 - `origin` 不可改写；promote 只改 `status`。
 - 删除为 `archived`，不物理删除。
+- group name 唯一；删除组只删成员关系。
+- `grab` 不产生任何 catalog 行。
 
 ## 10. 目录与数据位置
 
@@ -397,6 +432,12 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
   remote/<source>/<id>.md
   cache/
   logs/
+
+/tmp/paperlit-grab/            # grab 默认落盘（可 --dest / PAPERLIT_GRAB_DIR）
+  <source>/<id>/
+    report.md
+    paper.pdf
+    paper.md
 ```
 
 - 语料根 `PAPERLIT_ROOT`；数据目录 `PAPERLIT_DATA`；模型目录 `PAPERLIT_MODEL_DIR`。

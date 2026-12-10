@@ -76,8 +76,16 @@ paperlit get <work_id> [--pdf|--md|--note] [--json]
 
 paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed]
                         [--limit N] [--json]
+paperlit grab <remote-id> [--dest DIR] [--json]
 paperlit promote <remote-id> [--curate] [--json]
 paperlit curate <work_id> [--json]
+
+paperlit group add <name> --description <text> [--json]
+paperlit group list [--json]
+paperlit group show <name> [--json]
+paperlit group rm <name> [--json]
+paperlit group add-work <name> <work_id> [--json]
+paperlit group remove-work <name> <work_id> [--json]
 
 paperlit search <query> [--limit N] [--mode auto|semantic|lexical] [--model-dir DIR] [--json]
 paperlit reindex [--exact] [--semantic] [--model-dir DIR] [--json]
@@ -151,8 +159,9 @@ Skill 的核心规则：
 2. 本地明确没有，才 `paperlit remote`；远端必须 `[REMOTE·<source>]`。
 3. 不直接调用 `orx discover` / `orx paper`。
 4. 不自动 `promote` / `curate` / `ingest` / `reindex`。
-5. 保留 `source`、`status`、`origin`、`coverage` 与本地路径。
-6. 不把 remote-cache 说成本地精选。
+5. `grab` 只写临时目录（默认 `/tmp/paperlit-grab`），不是入库，不得标 `[LOCAL]`。
+6. 保留 `source`、`status`、`origin`、`coverage` 与本地路径。
+7. 不把 remote-cache 说成本地精选。
 
 开发期入口：
 
@@ -183,6 +192,35 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 - `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
 - 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。
 - 测试可用 `PAPERLIT_ORX=<fake-script>` 注入离线 orx。
+
+## grab：抓到临时目录，不入库
+
+```sh
+bin/paperlit grab alphaxiv:2610.40113                 # -> /tmp/paperlit-grab/
+bin/paperlit grab 10.1145/3306346.3323031 --dest /tmp/x --json
+```
+
+- 输入与 `promote` 相同（`source:id` / DOI / arXiv / OpenAlex `W…` / PMID）；检索词先走 `remote`。
+- 默认根目录：`$PAPERLIT_GRAB_DIR`，否则 `/tmp/paperlit-grab`。
+- 布局：`<dest>/<source>/<id>/report.md`（题录+摘要）、`paper.pdf`、`paper.md`（PDF 转换或远端全文）。
+- 复用 promote 的回退链：摘要-only 时 PDF→Markdown；PDF/转换失败只 warning。
+- **不写 catalog**：无 `work_id`、无 `events`、无 FTS 重建，不需要 `init`。
+- 已存在的文件直接复用；输出仍标 `[REMOTE·<source>]` 且注明“未入库”。
+
+## 分组：只是组织层
+
+```sh
+bin/paperlit group add FGF --description "Fractional Gaussian fields reading"
+bin/paperlit group add-work FGF guo2019fgf
+bin/paperlit group show FGF --json
+bin/paperlit group list
+bin/paperlit group rm FGF
+```
+
+- 每个组有 `name` + `description`；work 可属于多个组。
+- 不改 `status`/`origin`，不影响 `find`/`search`/`read`，不触发 promote/curate。
+- `group rm` 只删组和成员关系；`~/papers` 不受影响。
+- schema 升级到 v2（新增 `groups` / `work_groups`，旧库自动补建）。
 
 ## 语义索引
 

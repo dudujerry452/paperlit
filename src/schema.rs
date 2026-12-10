@@ -1,9 +1,31 @@
-//! SQLite schema (version 1).
+//! SQLite schema (version 2).
 //!
 //! Tables follow REQUIREMENTS.md section 9.  `chunks` and `tags` are created
-//! now so M3 can add semantics without a breaking migration.
+//! now so M3 can add semantics without a breaking migration.  Version 2 adds
+//! the `groups` / `work_groups` tables (FR-GROUP).
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Version 1 -> 2 additions (idempotent, so a fresh v1 catalog also gets them).
+pub const GROUPS_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS groups (
+    group_id    TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    name_norm   TEXT NOT NULL,
+    description TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_name ON groups(name_norm);
+
+CREATE TABLE IF NOT EXISTS work_groups (
+    work_id  TEXT NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL REFERENCES groups(group_id) ON DELETE CASCADE,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (work_id, group_id)
+);
+CREATE INDEX IF NOT EXISTS ix_work_groups_group ON work_groups(group_id);
+"#;
 
 pub const CREATE_SQL: &str = r#"
 PRAGMA foreign_keys = ON;

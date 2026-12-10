@@ -806,3 +806,205 @@ fn read_hot_path_resolves_markdown_and_notes() {
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("has no note"));
 }
+
+#[test]
+fn groups_are_an_organisational_layer() {
+    let (tmp, corpus, data) = fixture();
+    run_ok(&data, &["init"]);
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+
+    let out = run_ok(
+        &data,
+        &[
+            "group",
+            "add",
+            "FGF",
+            "--description",
+            "Fractional Gaussian fields reading",
+            "--json",
+        ],
+    );
+    let group = json(&out);
+    let group_id = group["group_id"].as_str().unwrap().to_string();
+    assert_eq!(group["name"], "FGF");
+    assert_eq!(group["description"], "Fractional Gaussian fields reading");
+    assert_eq!(group["work_count"], 0);
+
+    // Names are unique (case-insensitive) and must have a description.
+    let out = run(
+        &data,
+        &["group", "add", "fgf", "--description", "dup", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let out = run(&data, &["group", "add", "empty", "--description", " "]);
+    assert_eq!(out.status.code(), Some(2));
+
+    let out = run_ok(&data, &["group", "add-work", "FGF", "guo2019fgf", "--json"]);
+    assert_eq!(json(&out)["changed"], true);
+    // Idempotent.
+    let out = run_ok(&data, &["group", "add-work", "FGF", "guo2019fgf", "--json"]);
+    assert_eq!(json(&out)["changed"], false);
+
+    let out = run_ok(&data, &["group", "show", "FGF", "--json"]);
+    let detail = json(&out);
+    assert_eq!(detail["group_id"], group_id.as_str());
+    assert_eq!(detail["works"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["works"][0]["work_id"], "guo2019fgf");
+
+    // Group membership shows up on the work, but does not change status/origin.
+    let out = run_ok(&data, &["get", "guo2019fgf", "--json"]);
+    let got = json(&out);
+    assert_eq!(got["work"]["groups"][0], "FGF");
+    assert_eq!(got["work"]["status"], "curated");
+    assert_eq!(got["work"]["origin"], "local");
+
+    // Unknown work / group are explicit errors.
+    let out = run(&data, &["group", "add-work", "FGF", "nope"]);
+    assert_eq!(out.status.code(), Some(3));
+    let out = run(&data, &["group", "show", "nope"]);
+    assert_eq!(out.status.code(), Some(3));
+
+    let out = run_ok(&data, &["group", "list", "--json"]);
+    let all = json(&out);
+    assert_eq!(all.as_array().unwrap().len(), 1);
+    assert_eq!(all[0]["work_count"], 1);
+
+    let out = run_ok(
+        &data,
+        &["group", "remove-work", "FGF", "guo2019fgf", "--json"],
+    );
+    assert_eq!(json(&out)["changed"], true);
+    let out = run_ok(&data, &["group", "show", "FGF", "--json"]);
+    assert!(json(&out)["works"].as_array().unwrap().is_empty());
+
+    // Removing a group keeps the work.
+    let out = run_ok(&data, &["group", "rm", "FGF", "--json"]);
+    assert_eq!(json(&out)["name"], "FGF");
+    let out = run_ok(&data, &["group", "list", "--json"]);
+    assert!(json(&out).as_array().unwrap().is_empty());
+    let out = run_ok(&data, &["get", "guo2019fgf", "--json"]);
+    assert!(json(&out)["work"]["groups"].as_array().unwrap().is_empty());
+    let out = run_ok(&data, &["stats", "--json"]);
+    assert!(json(&out)["events"].as_i64().unwrap() >= 4);
+    let _ = tmp;
+}
+
+#[test]
+fn grab_writes_a_plain_directory_and_never_the_catalog() {
+    let (tmp, _corpus, data) = fixture();
+    let orx = fake_orx(tmp.path());
+    let helper = fake_pdf_helper(tmp.path());
+    let dest = tmp.path().join("grab");
+    let extra = vec![
+        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
+        (
+            "PAPERLIT_CURL",
+            fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
+        ),
+        ("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()),
+        ("FAKE_ORX_MODE", "ok".to_string()),
+    ];
+
+    // No `init`: grab must work without a catalog.
+    let out = run_env(
+        &data,
+        &[
+            "grab",
+            "alphaxiv:2610.40113",
+            "--dest",
+            dest.to_str().unwrap(),
+            "--json",
+        ],
+        &extra,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let grabbed = json(&out);
+    assert_eq!(grabbed["source"], "alphaxiv");
+    assert_eq!(grabbed["id"], "2610.40113");
+    assert_eq!(grabbed["title"], "Remote FGF Paper");
+    assert_eq!(grabbed["label"], "[REMOTE·alphaxiv]");
+    assert_eq!(grabbed["origin"], "remote:alphaxiv:2610.40113");
+
+    let dir = dest.join("alphaxiv/2610.40113");
+    assert_eq!(grabbed["dir"], dir.to_str().unwrap());
+    assert!(dir.join("report.md").is_file());
+    assert!(dir.join("paper.pdf").is_file());
+    assert!(dir.join("paper.md").is_file());
+    assert!(fs::read(dir.join("paper.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF"));
+    let md = fs::read_to_string(dir.join("paper.md")).unwrap();
+    assert!(md.contains("## Page 1"));
+    let report = fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains("origin: remote:alphaxiv:2610.40113"));
+
+    // grab is catalog-free: no DB, no events, nothing under remote/.
+    assert!(!data.join("catalog.db").exists());
+    assert!(!data.join("remote").exists());
+    let out = run(&data, &["find", "Remote FGF Paper", "--all"]);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "catalog must not be initialized"
+    );
+
+    // Re-running reuses the directory instead of failing on existing files.
+    let out = run_env(
+        &data,
+        &[
+            "grab",
+            "alphaxiv:2610.40113",
+            "--dest",
+            dest.to_str().unwrap(),
+            "--json",
+        ],
+        &extra,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(json(&out)["md"].as_str().unwrap().ends_with("paper.md"));
+
+    // Degraded path: closed-access PDF -> report.md only, no fake full text.
+    let dest2 = tmp.path().join("grab-nopdf");
+    let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
+    let no_pdf = vec![
+        base,
+        (
+            "PAPERLIT_CURL",
+            fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
+        ),
+        ("FAKE_ORX_MODE", "ok".to_string()),
+    ];
+    let out = run_env(
+        &data,
+        &[
+            "grab",
+            "alphaxiv:2610.40113",
+            "--dest",
+            dest2.to_str().unwrap(),
+            "--json",
+        ],
+        &no_pdf,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let grabbed = json(&out);
+    assert!(grabbed["pdf"].is_null());
+    assert!(grabbed["md"].is_null());
+    assert_eq!(grabbed["text_quality"], "abstract-only");
+    assert!(dest2.join("alphaxiv/2610.40113/report.md").is_file());
+
+    // A bad id is a usage error.
+    let out = run_env(&data, &["grab", "not an id"], &extra);
+    assert_eq!(out.status.code(), Some(2));
+}
