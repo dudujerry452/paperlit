@@ -13,7 +13,14 @@ use crate::{
     semantic::{self, SearchOptions},
 };
 
-pub(super) const SOURCES: [&str; 5] = ["keyword", "embedding", "openalex", "biorxiv", "pubmed"];
+pub(super) const SOURCES: [&str; 6] = [
+    "keyword",
+    "embedding",
+    "openalex",
+    "biorxiv",
+    "pubmed",
+    "cnki",
+];
 
 #[derive(Clone, Copy)]
 pub(super) enum Search {

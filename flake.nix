@@ -31,9 +31,7 @@
             requests
             charset-normalizer
           ]);
-        in
-        {
-          default = pkgs.mkShell {
+          shell = pkgs.mkShell {
             packages = [
               pkgs.rustc
               pkgs.cargo
@@ -66,6 +64,17 @@
               } >&2
             '';
           };
+          cnkiPython = pkgs.python3.withPackages (ps: [
+            ps.beautifulsoup4 ps.requests ps.playwright ps.pdfminer-six
+          ]);
+        in {
+          default = shell;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          cnki = shell.overrideAttrs (_: {
+            PAPERLIT_CNKI_PYTHON = "${cnkiPython}/bin/python3";
+            PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers-chromium;
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+          });
         });
 
       formatter = eachSystem (pkgs: pkgs.nixpkgs-fmt);

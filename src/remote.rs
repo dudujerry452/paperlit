@@ -1,4 +1,5 @@
 //! Native read-only retrieval; only explicit promote writes to the catalog.
+mod cnki;
 mod native;
 mod pubmed;
 use native::{discover, fetch_paper};
@@ -21,7 +22,7 @@ use crate::metadata::sha256_file;
 use crate::model::{Citation, Work};
 use crate::text;
 
-const SOURCES: &[&str] = &["alphaxiv", "openalex", "biorxiv", "pubmed"];
+const SOURCES: &[&str] = &["alphaxiv", "openalex", "biorxiv", "pubmed", "cnki"];
 
 #[derive(Debug, Clone)]
 pub struct RemoteOptions {
@@ -90,6 +91,9 @@ pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
     let query = query.trim();
     if query.is_empty() {
         return Err(fail(2, "empty remote query"));
+    }
+    if opts.strategy == "cnki" && !query.starts_with("cnki:") && cnki::journal_id(query).is_none() {
+        return discover("cnki", query, opts.limit);
     }
     if let Some((source, id)) = parse_remote_ref(query) {
         let source = opts
@@ -494,6 +498,9 @@ fn looks_like_date(s: &str) -> bool {
 
 fn parse_remote_ref(query: &str) -> Option<(Option<String>, String)> {
     let q = query.trim();
+    if let Some(id) = cnki::journal_id(q) {
+        return Some((Some("cnki".into()), id));
+    }
     let (forced, mut id) = match q.split_once(':') {
         Some((prefix, rest)) if SOURCES.contains(&prefix) => (Some(prefix), rest.trim()),
         Some((prefix, rest)) if prefix.eq_ignore_ascii_case("arxiv") => {
@@ -922,7 +929,7 @@ fn fetch_pdf_to(
         return Ok(Some(target.to_path_buf()));
     }
     let urls = resolve_pdf_urls(source, id, result)?;
-    if urls.is_empty() {
+    if urls.is_empty() && source != "cnki" {
         return Ok(None);
     }
     let mut last_error = None;
@@ -935,6 +942,10 @@ fn fetch_pdf_to(
             Ok(()) => return Ok(Some(target.to_path_buf())),
             Err(err) => last_error = Some(err),
         }
+    }
+    if source == "cnki" {
+        cnki::download(result, target)?;
+        return Ok(Some(target.to_path_buf()));
     }
     Err(last_error.unwrap_or_else(|| fail(5, "no PDF URL succeeded")))
 }
@@ -1057,7 +1068,7 @@ fn ensure_promoted_assets(
             .map(|f| f.path.clone())
     } else {
         // Old reports do not store OA locations or the latest bioRxiv version.
-        let result = if matches!(source, "openalex" | "biorxiv") {
+        let result = if matches!(source, "openalex" | "biorxiv" | "cnki") {
             fetch_paper(source, id)?
         } else {
             let mut result = RemoteResult::new(source, id);
@@ -1179,16 +1190,8 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             .ok_or_else(|| not_found(format!("work {work_id} disappeared")));
     }
 
-    let result = fetch_paper(&source, &id)?;
+    let mut result = fetch_paper(&source, &id)?;
     check_identifiers(&conn, &result)?;
-    let content = render_report(&result);
-    let path = report_path(cfg, &source, &id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if !path.exists() {
-        write_atomic(&path, content.as_bytes())?;
-    }
     let work_id = make_work_id(&conn, &result)?;
     let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
     let pdf = match fetch_pdf(cfg, &source, &id, &result) {
@@ -1198,6 +1201,15 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             None
         }
     };
+    cnki::supplement(&mut result, pdf.as_deref());
+    let content = render_report(&result);
+    let path = report_path(cfg, &source, &id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if !path.exists() {
+        write_atomic(&path, content.as_bytes())?;
+    }
     let converted = if abstract_only {
         pdf.as_deref()
             .and_then(|pdf| match convert_for_work(cfg, &work_id, pdf) {
@@ -1425,13 +1437,8 @@ pub(crate) fn grab_with_warnings(
     let dir = dest.join(&source).join(safe_id(&id));
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
 
-    let result = fetch_paper(&source, &id)?;
+    let mut result = fetch_paper(&source, &id)?;
     let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
-
-    let report = dir.join("report.md");
-    if !report.exists() {
-        write_atomic(&report, render_report(&result).as_bytes())?;
-    }
 
     let pdf_path = dir.join("paper.pdf");
     let pdf = match fetch_pdf_to(&source, &id, &result, &pdf_path) {
@@ -1441,6 +1448,12 @@ pub(crate) fn grab_with_warnings(
             None
         }
     };
+
+    cnki::supplement(&mut result, pdf.as_deref());
+    let report = dir.join("report.md");
+    if !report.exists() {
+        write_atomic(&report, render_report(&result).as_bytes())?;
+    }
 
     let md_path = dir.join("paper.md");
     let md = if md_path.exists() {
@@ -1459,9 +1472,12 @@ pub(crate) fn grab_with_warnings(
         }
         fallback_md(&result, abstract_only, &md_path)?
     };
+    // The remote report can be abstract-only even after a successful PDF grab.
+    let abstract_only = abstract_only && md.is_none() && pdf.is_none();
     let text_quality = match &md {
         Some(path) => assess_md(path),
-        None => Some("abstract-only".to_string()),
+        None if abstract_only => Some("abstract-only".to_string()),
+        None => None,
     };
 
     Ok(GrabResult {

@@ -110,7 +110,7 @@ pub enum Command {
     Remote {
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
-        /// discover strategy: keyword, embedding, openalex, biorxiv, pubmed
+        /// discover strategy: keyword, embedding, openalex, biorxiv, pubmed, cnki
         #[arg(long, default_value = "keyword")]
         source: String,
         #[arg(long, default_value_t = 10)]

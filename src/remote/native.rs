@@ -119,6 +119,7 @@ pub(super) fn discover(strategy: &str, query: &str, limit: usize) -> Result<Vec<
 fn search(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>> {
     let count = limit.to_string();
     match strategy {
+        "cnki" => super::cnki::search(query, limit),
         "keyword" | "embedding" => {
             let path = format!("/search/v2/paper/discover/{strategy}");
             let body = Service::Alpha.json(&path, &[("q", query), ("prioritize", "default")])?;
@@ -173,7 +174,7 @@ fn search(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>
             pubmed_records(&ids.join(","))
         }
         other => {
-            let message = format!("unknown remote strategy {other:?}; use keyword, embedding, openalex, biorxiv, or pubmed");
+            let message = format!("unknown remote strategy {other:?}; use keyword, embedding, openalex, biorxiv, pubmed, or cnki");
             Err(fail(2, message))
         }
     }
@@ -181,6 +182,7 @@ fn search(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>
 
 pub(super) fn fetch_paper(source: &str, id: &str) -> Result<RemoteResult> {
     let result = match source {
+        "cnki" => super::cnki::detail(id),
         "alphaxiv" => alpha_paper(id),
         "openalex" => openalex_paper(id),
         "biorxiv" => bio_paper(id),

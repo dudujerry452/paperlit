@@ -838,6 +838,73 @@ fn remote_bad_json_fails_with_exit_5() {
 }
 
 #[test]
+fn cnki_search_grab_and_explicit_promotion_keep_citation() {
+    let (tmp, _, data) = fixture();
+    let helper = tmp.path().join("cnki.sh");
+    fs::write(&helper, r#"#!/bin/sh
+record='{"id":"test.0123456789abcdef0123456789abcdef","title":"审判实践测试","venue":"测试期刊","authors":["张三","李四"],"published":"2026-12-01","keywords":["民事","审判"],"abstract":"摘要内容","volume":"9","doi":"10.1234/test","url":"https://test.cbpt.cnki.net/portal/journal/portal/client/paper/0123456789abcdef0123456789abcdef","pdf_url":"https://test.cbpt.cnki.net/example.pdf"}'
+case "$3" in
+  search) echo "[$record]" ;;
+  detail) echo "$record" ;;
+  citation) echo '{"issue":"12","pages":"161-178"}' ;;
+  *) exit 5 ;;
+esac
+"#).unwrap();
+    make_executable(&helper);
+    let env = [
+        ("PAPERLIT_CNKI_PYTHON", helper.display().to_string()),
+        (
+            "PAPERLIT_PDF2MD",
+            fake_pdf_helper(tmp.path()).display().to_string(),
+        ),
+        (
+            "PAPERLIT_CURL",
+            fake_curl_pdf(tmp.path()).display().to_string(),
+        ),
+        (
+            "PAPERLIT_GRAB_DIR",
+            tmp.path().join("grab").display().to_string(),
+        ),
+    ];
+    let invoke = |args: &[&str]| {
+        let out = run_env(&data, args, &env);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json(&out)
+    };
+    let hits = invoke(&["remote", "--source", "cnki", "审判", "--json"]);
+    assert_eq!(hits[0]["label"], "[REMOTE·cnki]");
+    let url = hits[0]["url"].as_str().unwrap();
+    let key = format!("cnki:{}", hits[0]["id"].as_str().unwrap());
+    let grabbed = invoke(&["grab", url, "--json"]);
+    assert_eq!(grabbed["pages"], "161-178");
+    assert!(!grabbed["abstract_only"].as_bool().unwrap());
+    assert!(Path::new(grabbed["md"].as_str().unwrap()).exists());
+    assert!(!data.join("catalog.db").exists());
+    run_ok(&data, &["init"]);
+    let work = invoke(&["promote", &key, "--json"]);
+    assert_eq!(work["source"], "cnki");
+    assert_eq!(work["source_id"], hits[0]["id"]);
+    assert_eq!(work["source_url"], url);
+    assert_eq!(work["origin"], format!("remote:{key}"));
+    assert_eq!(work["status"], "remote-cache");
+    for field in [
+        "venue", "authors", "volume", "doi", "year", "abstract", "keywords",
+    ] {
+        assert_eq!(work[field], hits[0][field], "{field}");
+    }
+    assert_eq!(work["issue"], "12");
+    assert_eq!(work["pages"], "161-178");
+    assert_eq!(
+        invoke(&["find", "审判实践测试", "--all", "--json"])[0]["source"],
+        "cnki"
+    );
+}
+
+#[test]
 fn promote_then_curate_preserves_origin_and_labels() {
     let (tmp, _corpus, data) = fixture();
     let server = fake_alphaxiv("ok");
