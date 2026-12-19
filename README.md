@@ -119,7 +119,7 @@ paperlit find <query> [--all] [--limit N] [--json]
 paperlit read <query> [--path|--note|--all] [--json]
 paperlit get <work_id> [--pdf|--md|--note] [--json]
 
-paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed]
+paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed|cnki]
                         [--limit N] [--json]
 paperlit grab <remote-id> [--dest DIR] [--json]
 paperlit promote <remote-id> [--curate] [--json]
@@ -244,6 +244,24 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 - `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
 - 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。
 - `cargo test --locked` 在回环地址模拟四个来源；`python3 tests/tui_smoke.py` 另用独立 tmux 会话和模拟 `open` 检查终端交互，不需要图形环境。
+
+### CNKI（中国知网）
+
+Linux 下在仓库根目录运行。默认的开发环境和其他来源不要求 Playwright；`#cnki` 额外提供浏览器及 Python 环境。不要把系统安装的旧版 `paperlit` 与仓库里的 `bin/paperlit` 混用。
+
+```sh
+nix develop .#cnki
+cargo build --locked --release
+bin/paperlit remote --source cnki '未成年人审判' --limit 5 --json
+bin/paperlit remote 'https://flsy.cbpt.cnki.net/portal/journal/portal/client/paper/13f747e4f842b9f01600e2a6ad2a1252' --json
+bin/paperlit grab cnki:flsy.13f747e4f842b9f01600e2a6ad2a1252 --json
+```
+
+- 主站按关键词或题名检索首页。使用返回的 `cnki:<id>` 获取详情，不要自行构造编号。平时浏览器在后台运行；出现人机验证，命令会阻塞，等待你在 Chromium 窗口中完成验证，成功后自动继续，不需要终端回车。关闭窗口可取消。没有图形桌面时无法交互。普通 HTTP 403 并不等于有验证码，拒绝访问不会自动反复尝试。
+- 期刊官网（`*.cbpt.cnki.net`）文章链接也能直接用于 `remote`、`grab` 和显式 `promote`。有公开 PDF 时优先使用。记录已知的官网映射；主站题名、作者列表、期刊均相同且只对应一篇时优先返回官网编号。未知官网链接不会凭期刊名猜测。公开 PDF 不可用时，机构入口只尝试明确的「PDF下载」按钮，不处理购买。请先确认机构允许该用途。
+- 主站有稳定编号时沿用库代码、库名和文件名；只有临时链接时用 `kns-…` 本机索引，不把签名链接放进结果或数据库；过期、清理缓存或换机器后需重新检索。会话、临时链接和官网映射单独保存在 `$XDG_CACHE_HOME/paperlit/cnki/`（默认 `~/.cache/paperlit/cnki/`），仅供本人使用，不要同步或提交。只读指不写 catalog，不代表不留浏览器缓存。
+- Python 适配器随 Rust 二进制内嵌。非 Nix 环境将 `PAPERLIT_CNKI_PYTHON` 指向装有 BeautifulSoup、requests、pdfminer.six、Playwright 和配套 Chromium 的 Python 解释器。Markdown 转换仍使用原有 helper。
+- [数据迁移、验证记录与已知限制](docs/cnki.md)。`grab` 不入库，不需要先迁移。
 
 ## grab：抓到临时目录，不入库
 

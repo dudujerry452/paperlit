@@ -194,6 +194,9 @@
 - **FR-REMOTE-6** 保留 `OPENALEX_MAILTO`、`OPENALEX_API_KEY`、`NCBI_EMAIL`、各来源服务地址覆盖；密钥不进入命令行和结果。
 - **FR-REMOTE-7** 标题抽取只在 header 区域找标题：跳过 `arXiv preprint`、期刊头、`GitHub:`/URL 行，拼接换行的标题，且不采用正文里的 `# ` 图注。
 
+- **FR-REMOTE-8** CNKI 适配器支持关键词、题名、来源编号及期刊官网 URL。优先公开 PDF，机构网页只使用授权入口。出现验证码时切到可见浏览器，阻塞等待用户手动完成，成功后继续；不得自动解题或付款。会话状态与临时链接仅保留在独立的用户缓存。
+- **FR-PROV-8** v3 目录保留不可变 `origin` 和原有 `status`；`source` 表示提供方（本地为 `local`），`source_id` 为其编号，`source_url` 为可公开的详情地址。保存期刊、摘要、关键词、卷、期与文献页码。旧库可离线只读；迁移从 origin 回填提供方与编号，不猜 URL。
+
 ### FR-MODEL：模型分发与管理
 
 - **FR-MODEL-1** 模型不内嵌；以独立目录分发，包含：

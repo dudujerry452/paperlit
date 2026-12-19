@@ -100,6 +100,10 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 退出码 `3`：远端无结果；`5`：网络/请求失败。两者必须区分。
 - 远端结果默认只读，不写入 catalog。
 
+### 知网（CNKI）
+
+本地无匹配后，在开发仓库的 `nix develop .#cnki` 环境使用 `bin/paperlit remote --source cnki "关键词或题名" --json`。有知网期刊官网文章 URL 时可直接用 `remote <URL>` 获取稳定编号；`grab cnki:<id>` 仍是临时文件。区分主站拒绝访问、人工验证、无结果。验证码由用户在弹窗中完成，命令等待并自动恢复，不另开同一批请求。不要展示临时签名链接或会话文件。旧版系统命令可能没有此来源。
+
 ## 4.5 抓取到临时目录（grab，不入库）
 
 `remote` 只给题录。想在本地直接看某篇远端论文的 PDF/Markdown、但还**不打算入库**时用 `paperlit grab`：
