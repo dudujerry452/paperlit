@@ -2,6 +2,12 @@ name: Test and release
 
 on:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to test and publish (e.g. v0.3.0)
+        required: true
+        type: string
   push:
     branches: [main]
     tags: ['v*.*.*']
@@ -13,9 +19,13 @@ jobs:
   test:
     runs-on: ubuntu-22.04
     timeout-minutes: 25
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: source
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -29,8 +39,12 @@ jobs:
           python3 -B tests/cnki_browser.py -v
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && startsWith(inputs.tag, 'v'))
     needs: test
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: write
     runs-on: ubuntu-22.04
@@ -38,6 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ needs.test.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -45,7 +60,7 @@ jobs:
       - name: Check version and package the tagged commit
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
           sudo apt-get update
           sudo apt-get install -y patchelf
           scripts/release-linux.sh
@@ -57,5 +72,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            --title "paperlit $GITHUB_REF_NAME" target/dist/*.tar.gz target/dist/*.sha256
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$(git rev-parse HEAD)"
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+            --title "paperlit $RELEASE_TAG" target/dist/*.tar.gz target/dist/*.sha256
