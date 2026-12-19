@@ -178,8 +178,16 @@ def parse_rows(soup, limit):
     return rows
 
 
+KNS_HEADING = ".brief h1, .wx-tit h1"
+
+
 def kns_record(key, soup):
-    title = text(soup, ".brief h1, .wx-tit h1, h1")
+    # A login dialog can precede the article, and its heading can have a hidden badge.
+    heading = text(soup, KNS_HEADING)
+    page_title = text(soup, "title")
+    title = heading
+    if heading and page_title.endswith(" - 中国知网"):
+        title = page_title.removesuffix(" - 中国知网").strip()
     if not title:
         stop("未找到详情页标题。")
     if key.startswith("kns-") and title != json.loads((CACHE / key).read_text())["title"]:
@@ -328,8 +336,9 @@ class Browser:
             if len(matches) != 1:
                 stop("机构检索没有唯一同名结果，不下载。")
             key = matches[0]["id"]
-        page = self.open(detail_url(key), "h1")
-        if page.locator("h1").first.inner_text().strip() != title:
+        page = self.open(detail_url(key), KNS_HEADING)
+        heading = page.locator(KNS_HEADING)
+        if heading.count() != 1 or heading.inner_text().strip() != title:
             stop("详情题名不匹配，不下载。")
         button = page.locator("a#pdfDown:visible")
         if button.count() != 1 or re.sub(r"\s+", "", button.inner_text()).upper() != "PDF下载":
@@ -397,7 +406,7 @@ def main(action, value, arg):
                 result = browser.download(json.loads(value), Path(arg))
             else:
                 journal = JOURNAL.fullmatch(value)
-                page = browser.open(url, ".paperDetail_tt" if journal else "h1")
+                page = browser.open(url, ".paperDetail_tt" if journal else KNS_HEADING)
                 soup = BeautifulSoup(page.content(), "html.parser")
                 result = remember_journal(journal_record(value, soup)) if journal else kns_record(value, soup)
             browser.save()

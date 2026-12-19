@@ -36,6 +36,17 @@ class Adapter(unittest.TestCase):
         self.assertEqual(r["abstract"], "摘要")
         self.assertFalse(cnki.trusted("https://evil.cnki.net.example/file"))
 
+    def test_kns_title_skips_login_dialog_and_badge(self):
+        markup = """<title>论文题目 - 中国知网</title><h1>自动登录</h1>
+        <div class="brief"><div class="wx-tit"><h1>论文题目<span hidden>附视频</span></h1></div></div>
+        <meta name="citation_publication_date" content="2026">"""
+        key = "kns.CJFD.CJFD2026.TEST"
+        record = cnki.kns_record(key, BeautifulSoup(markup, "html.parser"))
+        self.assertEqual(record["title"], "论文题目")
+        self.assertEqual(record["published"], "2026")
+        with self.assertRaises(SystemExit):
+            cnki.kns_record(key, BeautifulSoup("<title>错误 - 中国知网</title><h1>登录</h1>", "html.parser"))
+
     def test_opaque_link_stays_private(self):
         soup = BeautifulSoup("""<table class="result-table-list"><tbody><tr><td class="name">
         <a href="/kb?v=private">新论文</a></td></tr></tbody></table>""", "html.parser")
