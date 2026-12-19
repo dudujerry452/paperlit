@@ -90,7 +90,7 @@ md = ["xdg-open", "{path}"]
 [[custom]]
 key = "e"
 label = "编辑选中附件"
-args = ["nvim", "--", "{path}"]
+args = ["vim", "{path}"]
 ```
 
 `{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。命令运行期间让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。
