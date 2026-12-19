@@ -67,7 +67,7 @@ pub fn open_optional_rw_migrated(path: &Path) -> Result<Option<Connection>> {
     Ok(Some(conn))
 }
 
-fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+pub(crate) fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     let n: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
         params![name],

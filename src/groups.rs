@@ -147,6 +147,10 @@ pub fn list(cfg: &Config) -> Result<Vec<GroupSummary>> {
     let Some(conn) = open_optional_rw_migrated(&cfg.db_path())? else {
         return Ok(Vec::new());
     };
+    list_in(&conn)
+}
+
+pub(crate) fn list_in(conn: &Connection) -> Result<Vec<GroupSummary>> {
     let mut stmt = conn.prepare(
         "SELECT g.group_id, g.name, g.description, g.created_at, g.updated_at,
                 (SELECT count(*) FROM work_groups wg WHERE wg.group_id = g.group_id)

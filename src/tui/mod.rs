@@ -1,0 +1,435 @@
+//! A focused panel plus an optional overlay (as in LazyGit's context stack).
+//! Workers own their inputs. Only the event loop changes selection or draws.
+mod commands;
+mod data;
+mod view;
+
+use crate::{
+    config::Config,
+    groups::{self, GroupSummary},
+    remote::{self, GrabResult},
+};
+use anyhow::{ensure, Context, Result};
+use commands::Commands;
+use data::{Row, Search, SHELVES, SOURCES};
+use ratatui::{
+    crossterm::{
+        event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers},
+        execute,
+        terminal::{enable_raw_mode, EnterAlternateScreen},
+    },
+    DefaultTerminal,
+};
+use std::{
+    io::{self, IsTerminal},
+    process::Command,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Panel {
+    Library,
+    Papers,
+    Details,
+    Files,
+}
+const PANELS: [Panel; 4] = [Panel::Library, Panel::Papers, Panel::Details, Panel::Files];
+
+enum Overlay {
+    Help(usize),
+    Input(Search, String),
+    Membership(usize),
+}
+enum Done {
+    Results(String, Vec<Row>),
+    Grab(Box<GrabResult>, Vec<String>),
+}
+struct Job {
+    rx: Receiver<Result<Done>>,
+    grabbing: bool,
+}
+
+struct App {
+    cfg: Config,
+    commands: Commands,
+    focus: Panel,
+    overlay: Option<Overlay>,
+    groups: Vec<GroupSummary>,
+    shelf: usize,
+    results: Option<String>,
+    rows: Vec<Row>,
+    selected: usize,
+    file: usize,
+    scroll: usize,
+    status: String,
+    job: Option<Job>,
+}
+
+impl App {
+    fn new(cfg: Config, commands: Commands) -> Result<Self> {
+        let groups = data::groups(&cfg)?;
+        let rows = data::browse(&cfg, 0, &groups)?;
+        let mut app = Self {
+            cfg,
+            commands,
+            groups,
+            rows,
+            focus: Panel::Papers,
+            overlay: None,
+            shelf: 0,
+            results: None,
+            selected: 0,
+            file: 0,
+            scroll: 0,
+            status: String::new(),
+            job: None,
+        };
+        app.select(0)?;
+        Ok(app)
+    }
+
+    fn current(&self) -> Option<&Row> {
+        self.rows.get(self.selected)
+    }
+    fn select(&mut self, index: usize) -> Result<()> {
+        self.selected = index.min(self.rows.len().saturating_sub(1));
+        self.file = 0;
+        self.scroll = 0;
+        if let Some(row) = self.rows.get_mut(self.selected) {
+            row.load(&self.cfg)?;
+        }
+        Ok(())
+    }
+
+    fn browse(&mut self, shelf: usize) -> Result<()> {
+        if let Some(job) = &self.job {
+            ensure!(!job.grabbing, "等待抓取完成后再切换文献库");
+            self.job = None; // Dropping the receiver discards superseded query results.
+        }
+        let rows = data::browse(&self.cfg, shelf, &self.groups)?;
+        self.results = None;
+        self.shelf = shelf;
+        self.rows = rows;
+        self.select(0)
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        let groups = data::groups(&self.cfg)?;
+        let shelf = match self.shelf.checked_sub(SHELVES.len()) {
+            Some(i) => groups
+                .iter()
+                .position(|g| g.group_id == self.groups[i].group_id)
+                .map_or(0, |i| i + SHELVES.len()),
+            None => self.shelf,
+        };
+        self.groups = groups;
+        self.shelf = shelf;
+        self.browse(shelf)
+    }
+
+    fn start(
+        &mut self,
+        grabbing: bool,
+        f: impl FnOnce() -> Result<Done> + Send + 'static,
+    ) -> Result<()> {
+        ensure!(self.job.is_none(), "任务进行中");
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("paperlit-worker".into())
+            .spawn(move || {
+                let _ = tx.send(f());
+            })?;
+        self.job = Some(Job { rx, grabbing });
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Result<()> {
+        let Some(job) = &self.job else { return Ok(()) };
+        let message = job.rx.try_recv();
+        if matches!(message, Err(TryRecvError::Empty)) {
+            return Ok(());
+        }
+        self.job = None;
+        match message.context("后台任务中断")?? {
+            Done::Results(title, rows) => {
+                self.status = format!("{} 条结果 · Esc 返回文献库", rows.len());
+                self.rows = rows;
+                self.results = Some(title);
+                self.focus = Panel::Papers;
+                self.select(0)?;
+            }
+            Done::Grab(grab, warnings) => {
+                let id = format!("{}:{}", grab.source, grab.id);
+                self.status = format!("临时抓取 · 未入库  {id}  {}", warnings.join("; "));
+                if let Some(i) = self.rows.iter().position(|row| row.remote && row.id == id) {
+                    self.rows[i].attach(*grab);
+                    if self.selected == i {
+                        self.file = 0;
+                        self.focus = Panel::Files;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn grab(&mut self) -> Result<()> {
+        let row = self.current().context("请选择远端结果")?;
+        ensure!(row.remote, "仅可抓取远端结果 · r 远端搜索");
+        let id = row.id.clone();
+        self.start(true, move || {
+            let mut warnings = vec![];
+            let grab = remote::grab_with_warnings(&id, None, |msg| warnings.push(msg))?;
+            Ok(Done::Grab(Box::new(grab), warnings))
+        })
+    }
+
+    fn command(&self, key: char) -> Result<Command> {
+        let row = self.current().context("请先选择一篇文献")?;
+        let file = match key {
+            'p' => row.files.iter().find(|(role, _)| role == "pdf"),
+            'm' => row.files.iter().find(|(role, _)| role != "pdf"),
+            _ => row.files.get(self.file),
+        };
+        let args = match key {
+            'o' | 'p' | 'm' => {
+                let (role, path) = file.context("没有对应附件 · 远端结果请先按 g 抓取")?;
+                ensure!(path.is_file(), "附件不存在: {}", path.display());
+                if role == "pdf" {
+                    &self.commands.pdf
+                } else {
+                    &self.commands.md
+                }
+            }
+            _ => {
+                &self
+                    .commands
+                    .custom
+                    .iter()
+                    .find(|c| c.key == key)
+                    .context("未知命令")?
+                    .args
+            }
+        };
+        commands::prepare(args, file.map(|(_, p)| p.as_path()), &row.id, &row.title)
+    }
+
+    fn move_by(&mut self, delta: isize) -> Result<()> {
+        let step = |i: usize, n: usize| i.saturating_add_signed(delta).min(n.saturating_sub(1));
+        match self.focus {
+            Panel::Library => self.browse(step(self.shelf, SHELVES.len() + self.groups.len()))?,
+            Panel::Papers => self.select(step(self.selected, self.rows.len()))?,
+            Panel::Files => {
+                self.file = step(self.file, self.current().map_or(0, |r| r.files.len()))
+            }
+            Panel::Details => self.scroll = self.scroll.saturating_add_signed(delta),
+        }
+        Ok(())
+    }
+
+    fn overlay_key(&mut self, overlay: Overlay, key: Key) -> Result<()> {
+        if key == Key::Esc {
+            return Ok(());
+        }
+        let step = |i: usize| match key {
+            Key::Char('k') | Key::Up => i.saturating_sub(1),
+            Key::Char('j') | Key::Down => i + 1,
+            _ => i,
+        };
+        self.overlay = Some(match overlay {
+            Overlay::Help(i) => {
+                if matches!(key, Key::Char('?' | 'q') | Key::Enter) {
+                    return Ok(());
+                }
+                Overlay::Help(step(i))
+            }
+            Overlay::Input(mut mode, mut q) => {
+                match key {
+                    Key::Char(c) => q.push(c),
+                    Key::Backspace => {
+                        q.pop();
+                    }
+                    Key::Tab => {
+                        if let Search::Remote(i) = mode {
+                            mode = Search::Remote((i + 1) % SOURCES.len())
+                        }
+                    }
+                    Key::Enter if !q.trim().is_empty() => {
+                        let cfg = self.cfg.clone();
+                        return self.start(false, move || {
+                            Ok(Done::Results(
+                                format!("{} · {q}", mode.label()),
+                                mode.run(&cfg, q.trim())?,
+                            ))
+                        });
+                    }
+                    _ => {}
+                }
+                Overlay::Input(mode, q)
+            }
+            Overlay::Membership(i) => {
+                if key == Key::Enter {
+                    let group = &self.groups[i];
+                    let row = self.current().context("请选择文献")?;
+                    let id = row.id.clone();
+                    if row.groups.contains(&group.name) {
+                        groups::remove_work(&self.cfg, &group.group_id, &id)?;
+                        self.status = format!("已移出 {}", group.name);
+                    } else {
+                        groups::add_work(&self.cfg, &group.group_id, &id)?;
+                        self.status = format!("已加入 {}", group.name);
+                    }
+                    if self.results.is_none() {
+                        self.refresh()?;
+                    } else {
+                        self.groups = data::groups(&self.cfg)?;
+                        self.shelf = self.shelf.min(SHELVES.len() + self.groups.len() - 1);
+                    }
+                    if let Some(i) = self.rows.iter().position(|r| r.id == id) {
+                        self.rows[i].details.clear();
+                        self.select(i)?;
+                    }
+                    return Ok(());
+                }
+                Overlay::Membership(step(i).min(self.groups.len() - 1))
+            }
+        });
+        Ok(())
+    }
+
+    fn key(&mut self, key: Key) -> Result<Action> {
+        self.status.clear();
+        if let Some(overlay) = self.overlay.take() {
+            self.overlay_key(overlay, key)?;
+            return Ok(Action::Stay);
+        }
+        let p = self.focus as usize;
+        match key {
+            Key::Char('q') => return Ok(Action::Quit),
+            Key::Char('?') => self.overlay = Some(Overlay::Help(0)),
+            Key::Char(c @ '1'..='4') => self.focus = PANELS[c as usize - '1' as usize],
+            Key::BackTab | Key::Char('h') | Key::Left => self.focus = PANELS[(p + 3) % 4],
+            Key::Tab | Key::Char('l') | Key::Right => self.focus = PANELS[(p + 1) % 4],
+            Key::Char('j') | Key::Down => self.move_by(1)?,
+            Key::Char('k') | Key::Up => self.move_by(-1)?,
+            Key::PageDown => self.move_by(10)?,
+            Key::PageUp => self.move_by(-10)?,
+            Key::Home => self.move_by(isize::MIN)?,
+            Key::End | Key::Char('G') => self.move_by(isize::MAX)?,
+            Key::Enter => match self.focus {
+                Panel::Library => {
+                    self.browse(self.shelf)?;
+                    self.focus = Panel::Papers;
+                }
+                Panel::Papers | Panel::Details => self.focus = Panel::Files,
+                Panel::Files => return Ok(Action::Run(self.command('o')?)),
+            },
+            Key::Char(c @ ('/' | 'f' | 's' | 'r')) => {
+                ensure!(self.job.is_none(), "任务进行中");
+                let mode = match c {
+                    's' => Search::Semantic,
+                    'r' => Search::Remote(0),
+                    _ => Search::Find,
+                };
+                self.overlay = Some(Overlay::Input(mode, String::new()));
+            }
+            Key::Char('a') => {
+                ensure!(self.job.is_none(), "任务进行中");
+                ensure!(
+                    self.current().is_some_and(|r| !r.remote),
+                    "请选择已入库文献"
+                );
+                ensure!(
+                    !self.groups.is_empty(),
+                    "请先用 paperlit group add 创建分组"
+                );
+                self.overlay = Some(Overlay::Membership(0));
+            }
+            Key::Char('R') => self.refresh()?,
+            Key::Char('g') => self.grab()?,
+            Key::Esc => {
+                if self.job.as_ref().is_some_and(|j| !j.grabbing) {
+                    self.job = None;
+                } else if self.results.is_some() {
+                    self.browse(self.shelf)?;
+                }
+                self.focus = Panel::Papers;
+            }
+            Key::Char(c)
+                if matches!(c, 'o' | 'p' | 'm')
+                    || self.commands.custom.iter().any(|cmd| cmd.key == c) =>
+            {
+                return Ok(Action::Run(self.command(c)?))
+            }
+            _ => {}
+        }
+        Ok(Action::Stay)
+    }
+}
+
+enum Action {
+    Stay,
+    Quit,
+    Run(Command),
+}
+
+pub(crate) fn run(cfg: Config) -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "paperlit tui needs an interactive terminal"
+    );
+    let mut app = App::new(cfg, Commands::load()?)?;
+    let mut terminal = ratatui::try_init()?;
+    let result = event_loop(&mut terminal, &mut app);
+    ratatui::try_restore()?;
+    result
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
+    loop {
+        if let Err(err) = app.poll() {
+            app.status = format!("错误 · {err:#}");
+        }
+        terminal.draw(|frame| view::draw(frame, app))?;
+        if app.job.is_some() && !event::poll(Duration::from_millis(120))? {
+            continue;
+        }
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        let action = if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == Key::Char('c')
+        {
+            Ok(Action::Quit)
+        } else {
+            app.key(key.code)
+        };
+        match action {
+            Ok(Action::Quit) if app.job.as_ref().is_some_and(|j| j.grabbing) => {
+                app.status = "等待抓取完成，避免中断下载".into()
+            }
+            Ok(Action::Quit) => break,
+            Ok(Action::Stay) => {}
+            Err(e) => app.status = format!("错误 · {e:#}"),
+            Ok(Action::Run(mut cmd)) => {
+                // Give interactive commands (e.g. a terminal editor) the real TTY.
+                terminal.show_cursor()?;
+                ratatui::try_restore()?;
+                let exit = cmd.status();
+                enable_raw_mode()?;
+                execute!(io::stdout(), EnterAlternateScreen)?;
+                terminal.clear()?;
+                let name = cmd.get_program().to_string_lossy();
+                app.status = match exit {
+                    Ok(s) if s.success() => format!("已执行 {name}"),
+                    Ok(s) => format!("错误 · {name}: {s}"),
+                    Err(e) => format!("错误 · {name}: {e} · 检查 paperlit/config.toml"),
+                };
+            }
+        }
+    }
+    Ok(())
+}

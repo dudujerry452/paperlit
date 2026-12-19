@@ -1,0 +1,289 @@
+use super::{App, Overlay, Panel, Search, SHELVES};
+use ratatui::{
+    layout::{Constraint as C, Layout, Rect},
+    style::{Color, Style, Stylize},
+    text::{Line, Span, Text},
+    widgets::{Block, BorderType, Clear, List, ListState, Paragraph, Wrap},
+    Frame,
+};
+
+fn panel(title: impl Into<String>, focused: bool) -> Block<'static> {
+    let color = if focused {
+        Color::LightGreen
+    } else {
+        Color::DarkGray
+    };
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(color)
+        .title(
+            format!(" {} ", title.into())
+                .fg(if focused { color } else { Color::Cyan })
+                .bold(),
+        )
+}
+
+fn list(f: &mut Frame, area: Rect, items: Vec<Line>, index: usize, active: bool) {
+    let style = if active {
+        Style::new().black().on_light_green().bold()
+    } else {
+        Style::new().white().on_dark_gray()
+    };
+    let list = List::new(items)
+        .highlight_symbol("› ")
+        .highlight_style(style);
+    f.render_stateful_widget(
+        list,
+        area,
+        &mut ListState::default().with_selected(Some(index)),
+    );
+}
+
+fn popup(f: &mut Frame, w: u16, h: u16, title: &str) -> Rect {
+    let a = f.area();
+    let (w, h) = (w.min(a.width), h.min(a.height));
+    let area = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
+    let border = panel(title, true);
+    let inner = border.inner(area);
+    f.render_widget(Clear, area);
+    f.render_widget(border, area);
+    inner
+}
+
+fn paragraph(f: &mut Frame, area: Rect, text: Text, scroll: &mut usize) {
+    let body = Paragraph::new(text).wrap(Wrap { trim: false });
+    let max = body
+        .line_count(area.width)
+        .saturating_sub(area.height as usize);
+    *scroll = (*scroll).min(max).min(u16::MAX as usize);
+    f.render_widget(body.scroll((*scroll as u16, 0)), area);
+}
+
+fn overlay(f: &mut Frame, app: &mut App) {
+    match &mut app.overlay {
+        Some(Overlay::Help(scroll)) => {
+            let mut lines = vec![
+                Line::from("导航").cyan().bold(),
+                "1–4 / Tab / h l  切换面板 · ↑↓ / j k  移动 · PgUp/Dn  翻页".into(),
+                "Enter  选文献库 / 查看附件 / 打开附件 · R  刷新文献库".into(),
+                "Esc  返回或取消查询 · q  退出 · ?  帮助".into(),
+                Line::from("检索").cyan().bold(),
+                "/  本地精确 · s  本地语义 · r  远端（Tab 切换来源）".into(),
+                "g  抓取选中远端结果到临时目录，不入库".into(),
+                "a  加入或移出已有分组（仅已入库文献）".into(),
+                Line::from("打开").cyan().bold(),
+                "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
+            ];
+            for cmd in &app.commands.custom {
+                lines.push(format!("{}  {}", cmd.key, cmd.label).into());
+            }
+            let area = popup(f, 72, lines.len() as u16 + 4, "快捷键 · ↑↓ 滚动 · Esc 返回");
+            paragraph(f, area, lines.into(), scroll);
+        }
+        Some(Overlay::Input(mode, q)) => {
+            let title = if matches!(mode, Search::Remote(_)) {
+                format!("远端 · {} · Tab 换源", mode.label())
+            } else {
+                format!("本地{}搜索", mode.label())
+            };
+            let area = popup(f, 76, 4, &title);
+            let query = Line::from(vec![
+                Span::raw("/ ").light_green(),
+                q.as_str().into(),
+                Span::raw("▏").light_green(),
+            ]);
+            let shift = query.width().saturating_sub(area.width as usize);
+            f.render_widget(Paragraph::new(query).scroll((0, shift as u16)), area);
+            f.render_widget(
+                Line::from("Enter 搜索 · Esc 取消").dark_gray(),
+                Rect {
+                    y: area.y + 1,
+                    height: 1,
+                    ..area
+                },
+            );
+        }
+        Some(Overlay::Membership(index)) => {
+            let area = popup(
+                f,
+                64,
+                app.groups.len().min(15) as u16 + 2,
+                "分组 · Enter 加入或移出 · Esc 返回",
+            );
+            let row = &app.rows[app.selected];
+            let items = app
+                .groups
+                .iter()
+                .map(|g| {
+                    let mark = if row.groups.contains(&g.name) {
+                        "✓"
+                    } else {
+                        "·"
+                    };
+                    Line::from(format!("{mark} {}  {}", g.name, g.description))
+                })
+                .collect();
+            list(f, area, items, *index, true);
+        }
+        None => {}
+    }
+}
+
+pub(super) fn draw(f: &mut Frame, app: &mut App) {
+    let screen = f.area();
+    if screen.width < 40 || screen.height < 12 {
+        f.render_widget(
+            Paragraph::new("paperlit · 终端过小 (40×12) · q 退出"),
+            screen,
+        );
+        return;
+    }
+    let [top, body, status, hints] =
+        Layout::vertical([C::Length(1), C::Min(1), C::Length(1), C::Length(1)]).areas(screen);
+    let caption = app.results.as_deref().unwrap_or_else(|| {
+        SHELVES
+            .get(app.shelf)
+            .copied()
+            .unwrap_or_else(|| &app.groups[app.shelf - SHELVES.len()].name)
+    });
+    f.render_widget(
+        Line::from(vec![
+            " paperlit ".black().on_cyan().bold(),
+            format!("  {caption}").bold(),
+        ]),
+        top,
+    );
+    let wide = screen.width >= 100;
+    let [left, main] =
+        Layout::horizontal([C::Length(if wide { 23 } else { 0 }), C::Fill(1)]).areas(body);
+    let [middle, right] = Layout::horizontal([C::Percentage(46), C::Fill(1)]).areas(main);
+    let [detail, files] =
+        Layout::vertical([C::Min(4), C::Length((body.height / 3).clamp(4, 8))]).areas(right);
+    let areas = if screen.width < 72 {
+        [body; 4]
+    } else if !wide && app.focus == Panel::Library {
+        [middle, middle, detail, files]
+    } else {
+        [left, middle, detail, files]
+    };
+    let active = |p| app.focus == p && app.overlay.is_none();
+    for (p, area) in super::PANELS.into_iter().zip(areas) {
+        if area.is_empty()
+            || (screen.width < 72 && app.focus != p)
+            || (!wide && app.focus == Panel::Library && p == Panel::Papers)
+        {
+            continue;
+        }
+        let focused = active(p);
+        let n = app.rows.len();
+        let title = match p {
+            Panel::Library => "1 文献库 / 分组".into(),
+            Panel::Papers => format!("2 文献  {}/{}", (app.selected + 1).min(n), n),
+            Panel::Details => "3 详情".into(),
+            Panel::Files => "4 附件".into(),
+        };
+        let border = panel(title, focused);
+        let inner = border.inner(area);
+        f.render_widget(border, area);
+        match p {
+            Panel::Library => {
+                let mut rows = SHELVES.iter().map(|s| Line::from(*s)).collect::<Vec<_>>();
+                rows.extend(
+                    app.groups
+                        .iter()
+                        .map(|g| Line::from(format!("# {} ({})", g.name, g.work_count))),
+                );
+                list(f, inner, rows, app.shelf, focused);
+            }
+            Panel::Papers => {
+                if n == 0 {
+                    let hint = if app.results.is_some() {
+                        "没有结果 · Esc 返回"
+                    } else {
+                        "暂无文献 · / 本地搜索 · r 远端搜索"
+                    };
+                    f.render_widget(Paragraph::new(hint).wrap(Wrap { trim: true }), inner);
+                    continue;
+                }
+                let height = inner.height as usize;
+                let start = app
+                    .selected
+                    .saturating_sub(height / 2)
+                    .min(n.saturating_sub(height));
+                let rows = app.rows[start..]
+                    .iter()
+                    .take(height)
+                    .map(|r| {
+                        let date = r.year.map_or_else(|| "   —".into(), |y| y.to_string());
+                        Line::from(format!("{date}  {}", r.title))
+                    })
+                    .collect();
+                list(f, inner, rows, app.selected - start, focused);
+            }
+            Panel::Details => {
+                if let Some(row) = app.rows.get(app.selected) {
+                    let mut text = Text::from(Line::from(row.title.as_str()).bold());
+                    text.push_line(Line::from(row.id.as_str()).cyan());
+                    text.push_line("");
+                    text.extend(row.details.lines().map(Line::from));
+                    text.push_line("");
+                    text.extend(row.note.lines().map(Line::from));
+                    paragraph(f, inner, text, &mut app.scroll);
+                }
+            }
+            Panel::Files => {
+                if let Some(row) = app.current() {
+                    if row.files.is_empty() {
+                        let hint = if row.remote {
+                            "g 临时抓取 · 不入库"
+                        } else {
+                            "暂无 PDF 或 Markdown"
+                        };
+                        f.render_widget(Line::from(hint).yellow(), inner);
+                    } else {
+                        let files = row
+                            .files
+                            .iter()
+                            .map(|(role, path)| {
+                                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                                Line::from(format!("{role}  {name}"))
+                            })
+                            .collect();
+                        list(f, inner, files, app.file, focused);
+                    }
+                }
+            }
+        }
+    }
+    let message = if !app.status.is_empty() {
+        app.status.clone()
+    } else if let Some(job) = &app.job {
+        if job.grabbing {
+            "正在抓取…  可继续浏览".into()
+        } else {
+            "正在搜索…  Esc 取消".into()
+        }
+    } else if app.focus == Panel::Library && app.shelf >= SHELVES.len() {
+        app.groups[app.shelf - SHELVES.len()].description.clone()
+    } else {
+        app.current()
+            .and_then(|r| r.files.get(app.file))
+            .map(|(_, p)| p.display().to_string())
+            .unwrap_or_default()
+    };
+    f.render_widget(Line::from(message).yellow(), status);
+    let local = match app.focus {
+        Panel::Library => "Enter 选库",
+        Panel::Files => "Enter 打开",
+        Panel::Details => "↑↓ 滚动",
+        Panel::Papers => {
+            if app.current().is_some_and(|r| r.remote) {
+                "g 抓取"
+            } else {
+                "a 分组"
+            }
+        }
+    };
+    f.render_widget(Line::from(format!(" {local} · ? 帮助 · q 退出 · Tab 切换 · / 精确 · s 语义 · r 远端 · o 打开 · p PDF · m MD")).cyan(),hints);
+    overlay(f, app);
+}

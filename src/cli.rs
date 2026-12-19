@@ -29,6 +29,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Browse papers, search and open attachments in the terminal.
+    Tui,
     /// Create the data directory and catalog schema.
     Init {
         #[arg(long)]
@@ -264,6 +266,7 @@ pub enum ModelCommand {
 pub fn run(cli: Cli) -> Result<()> {
     let cfg = Config::from_env()?;
     match cli.command {
+        Command::Tui => crate::tui::run(cfg)?,
         Command::Init { json } => {
             let path = ingest::init(&cfg)?;
             if json {
