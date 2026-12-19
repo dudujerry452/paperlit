@@ -14,9 +14,10 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
+        let data_dir = data_dir()?;
         Ok(Self {
-            data_dir: data_dir()?,
-            corpus_root: env_path("PAPERLIT_ROOT", &home_dir()?.join("papers")),
+            corpus_root: env_path("PAPERLIT_ROOT", &data_dir.join("library")),
+            data_dir,
             model_dir: env::var_os("PAPERLIT_MODEL_DIR").map(PathBuf::from),
         })
     }

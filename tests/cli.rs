@@ -164,6 +164,25 @@ fn dry_run_has_no_side_effects_and_reports_counts() {
 }
 
 #[test]
+fn default_library_follows_data_dir_and_allows_root_override() {
+    let (_tmp, corpus, data) = fixture();
+    let library = data.join("library");
+    fs::create_dir_all(library.join("md")).unwrap();
+    fs::write(library.join("md/demo.md"), GUO_MD).unwrap();
+    let args = ["ingest", "--dry-run", "--json"];
+    let report = json(&run_ok(&data, &args));
+    assert_eq!(report["corpus_root"], library.to_str().unwrap());
+    assert_eq!(report["md_files"], 1);
+    let overridden = run_env(
+        &data,
+        &args,
+        &[("PAPERLIT_ROOT", corpus.display().to_string())],
+    );
+    assert_eq!(json(&overridden)["corpus_root"], corpus.to_str().unwrap());
+    assert!(!data.join("catalog.db").exists());
+}
+
+#[test]
 fn ingest_and_exact_queries() {
     let (_tmp, corpus, data) = fixture();
     run_ok(&data, &["init"]);

@@ -61,7 +61,7 @@
                 echo "paperlit dev shell — $(rustc --version)"
                 echo "  cargo test"
                 echo "  cargo clippy --all-targets"
-                echo "  cargo run -- ingest ~/papers --dry-run"
+                echo "  cargo run -- ingest --dry-run"
                 echo "  model dir: ~/shared/paperlit/models/multilingual-e5-base/2026-11-25"
               } >&2
             '';

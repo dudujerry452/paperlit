@@ -173,7 +173,7 @@ impl DoctorReport {
 pub fn doctor(cfg: &Config) -> Result<DoctorReport> {
     let Some(conn) = open_optional_readonly(&cfg.db_path())? else {
         return Err(unavailable(
-            "catalog not initialized; run `paperlit init` and `paperlit ingest ~/papers`",
+            "catalog not initialized; run `paperlit init` and `paperlit ingest [PATH]`",
         ));
     };
     let version = schema_version(&conn)?;
@@ -451,7 +451,7 @@ fn fmt_map(map: &BTreeMap<String, i64>) -> String {
 pub fn stats(cfg: &Config) -> Result<StatsReport> {
     let Some(conn) = open_optional_readonly(&cfg.db_path())? else {
         return Err(unavailable(
-            "catalog not initialized; run `paperlit init` and `paperlit ingest ~/papers`",
+            "catalog not initialized; run `paperlit init` and `paperlit ingest [PATH]`",
         ));
     };
     let scalar =
@@ -510,7 +510,7 @@ pub struct LinkOptions {
 pub fn link(cfg: &Config, work_id: &str, opts: &LinkOptions) -> Result<Work> {
     let Some(mut conn) = open_optional_rw(&cfg.db_path())? else {
         return Err(unavailable(
-            "catalog not initialized; run `paperlit init` and `paperlit ingest ~/papers`",
+            "catalog not initialized; run `paperlit init` and `paperlit ingest [PATH]`",
         ));
     };
     let exists: bool = conn.query_row(

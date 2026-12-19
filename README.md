@@ -46,14 +46,14 @@ cargo fmt --check
 | catalog + FTS + chunks | `$PAPERLIT_DATA/catalog.db` |
 | 默认数据目录 | `$XDG_DATA_HOME/paperlit`，否则 `~/.local/share/paperlit` |
 | 派生 Markdown | `$PAPERLIT_DATA/text/<work_id>/*.md` |
-| 默认语料根 | `$PAPERLIT_ROOT`，否则 `~/papers` |
+| 默认语料根 | `$PAPERLIT_ROOT`，否则数据目录下的 `library/`（默认 `~/.local/share/paperlit/library/`） |
 | 模型 | `~/shared/paperlit/models/multilingual-e5-base/2026-11-25/` |
 | 模型覆盖 | `PAPERLIT_MODEL_DIR` 或 `--model-dir` |
 
 模型目录包含 `model.onnx`（fp16，530 MB，768 维）、`tokenizer.json`、`model.json`、
 `LICENSE`。`model-info` 会校验两个大文件的 SHA-256。
 
-`~/papers` 只读：ingest 不移动、不删除、不改写原文件。
+`ingest` 省略路径时扫描 `library/`。显式指定路径仍按原位置登记，不会复制文件。更改默认目录不会自动改写已有数据库中的附件路径。`~/papers` 作为旧语料保留，不移动、不删除、不改写原文件。
 
 ## 目录发现规则
 

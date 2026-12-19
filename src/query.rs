@@ -24,7 +24,7 @@ pub struct FindOptions {
 pub fn find(cfg: &Config, query: &str, opts: &FindOptions) -> Result<Vec<Hit>> {
     let Some(conn) = open_optional_readonly(&cfg.db_path())? else {
         return Err(unavailable(
-            "catalog not initialized; run `paperlit init` and `paperlit ingest ~/papers`",
+            "catalog not initialized; run `paperlit init` and `paperlit ingest [PATH]`",
         ));
     };
     find_in(&conn, query, opts)

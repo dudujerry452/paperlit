@@ -424,11 +424,7 @@ events(id, ts, action, work_id, detail_json)
   vendor/markitdown/           # vendored MarkItDown v0.1.4
   spike/                       # M2 证据与脚本
 
-~/papers/                      # 语料根，默认只读
-  pdf/
-  md/
-  notes/
-  inbox/
+~/papers/                      # 历史语料，保留原件，不再默认扫描
 
 ~/shared/paperlit/models/      # 开发/覆盖用模型目录
   <model_id>/<version>/
@@ -439,7 +435,12 @@ events(id, ts, action, work_id, detail_json)
 
 $XDG_DATA_HOME/paperlit/       # 运行数据
   catalog.db
-  index.db
+  library/                     # 默认语料根
+    pdf/
+    md/
+    notes/
+    inbox/
+  text/                        # 生成的 Markdown
   remote/<source>/<id>.md
   cache/
   logs/
@@ -451,7 +452,7 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
     paper.md
 ```
 
-- 语料根 `PAPERLIT_ROOT`；数据目录 `PAPERLIT_DATA`；模型目录 `PAPERLIT_MODEL_DIR`。
+- 语料根 `PAPERLIT_ROOT`，默认取数据目录下的 `library/`；数据目录 `PAPERLIT_DATA`；模型目录 `PAPERLIT_MODEL_DIR`。
 - v1 默认不往语料目录写派生文件；`--write-md` 才写。
 - catalog 不放进 `~/papers` 的 git 仓库。
 

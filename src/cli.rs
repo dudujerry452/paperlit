@@ -38,7 +38,7 @@ pub enum Command {
     },
     /// Ingest a corpus directory (read-only; SHA-256; idempotent).
     Ingest {
-        /// Corpus root (default: $PAPERLIT_ROOT or ~/papers).
+        /// Corpus root (default: $PAPERLIT_ROOT or library/ in the data directory).
         path: Option<PathBuf>,
         /// Parse and report, but do not create or write anything.
         #[arg(long)]

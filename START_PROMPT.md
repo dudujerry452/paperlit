@@ -27,7 +27,7 @@
 - 语义模型：预构建 **ONNX fp16**（`Xenova/multilingual-e5-small`），ONNX Runtime 推理。
 - **不要使用 llama.cpp、GGUF、torch/transformers，也不要做构建期模型转换。**
 - 模型目录包含 `model.onnx`、`tokenizer.json`、`model.json`、`LICENSE`；hash 见 `REQUIREMENTS.md` 第 8.2 节。
-- 数据目录：`$XDG_DATA_HOME/paperlit`；语料 `~/papers` 默认只读，不移动、不删除。
+- 数据目录：`$XDG_DATA_HOME/paperlit`；语料默认在数据目录的 `library/` 下，`PAPERLIT_ROOT` 可覆盖。保留 `~/papers` 原件。
 - 本地语义索引只含 `curated`；远端结果不进入本地索引。
 - 不自动 promote；promote 必须显式。
 
