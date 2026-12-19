@@ -119,7 +119,8 @@ paperlit find <query> [--all] [--limit N] [--json]
 paperlit read <query> [--path|--note|--all] [--json]
 paperlit get <work_id> [--pdf|--md|--note] [--json]
 
-paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed|cnki]
+paperlit remote <query|id> [--source keyword|embedding|openalex|biorxiv|pubmed|cnki|all|逗号列表]
+paperlit remote --default <来源或逗号列表>
                         [--limit N] [--json]
 paperlit grab <remote-id> [--dest DIR] [--json]
 paperlit promote <remote-id> [--curate] [--json]
@@ -244,6 +245,23 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 - `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
 - 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。
 - `cargo test --locked` 在回环地址模拟四个来源；`python3 tests/tui_smoke.py` 另用独立 tmux 会话和模拟 `open` 检查终端交互，不需要图形环境。
+
+### 并行检索与默认来源
+
+不设置偏好时保持原行为：普通查询只查 alphaXiv 的 `keyword`。在开发仓库用下列命令。涉及知网时先进入 `nix develop .#cnki`。
+
+```sh
+bin/paperlit remote 'graph neural networks' --source all --limit 10
+bin/paperlit remote 'graph neural networks' --source openalex,pubmed --json
+bin/paperlit remote --default openalex,pubmed
+bin/paperlit remote 'graph neural networks'
+bin/paperlit remote --default keyword
+```
+
+- `--source` 只影响本次；`--default` 只保存偏好，不做远程请求。写入 `$XDG_CONFIG_HOME/paperlit/config.toml`（默认 `~/.config/paperlit/config.toml`）的顶层 `remote_source`，不重写其他字段和注释。配置为符号链接时请在其管理端设置。旧版 TUI 可能不认识该键，请使用新版。终端界面按 `r` 从偏好起步，Tab 切换。明确的文献编号仍按编号查详情，不会广播。
+- `all` 只能单独使用，依次轮取 keyword、openalex、biorxiv、pubmed、cnki 的候选。请求并行发出；bioRxiv 检索实际通过 OpenAlex 的来源过滤。alphaXiv 的语义策略 `embedding` 要单独指定或加入逗号列表。知网可能阻塞等待人工验证，若无需知网可选 `keyword,openalex,biorxiv,pubmed`。
+- 每源最多请求 `--limit` 条；合并后全局最多保留 `--limit` 条。优先比对来源编号、DOI、无版本号 arXiv 编号，必要时才使用规范化题名、首位作者和年份。优先来源取决于指定顺序而非网速。JSON 数组中的 `matched_sources` 保留各次命中的 strategy、source 和 id；`grab` 仍按一个 `source:id` 抓取，不会自动批量下载。
+- 各源的候选数、耗时或错误写到标准错误，不混入 JSON。部分失败且有命中返回 0；全空且无错误返回 3；失败且无可用结果返回 5。详细记录见[来源实测](docs/remote-availability.md)。
 
 ### CNKI（中国知网）
 

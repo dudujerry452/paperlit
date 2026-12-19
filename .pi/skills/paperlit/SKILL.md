@@ -100,6 +100,10 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 退出码 `3`：远端无结果；`5`：网络/请求失败。两者必须区分。
 - 远端结果默认只读，不写入 catalog。
 
+### 多来源检索
+
+新版 `remote --source openalex,pubmed` 可并行查指定来源，`--source all` 包含需人工验证的知网。无参数时使用当前偏好，出厂值 keyword。只在用户明确要求改变持久偏好时使用 `remote --default`。看标准错误中的来源状态，部分失败不能当成该来源没有文献。多源命中时，`matched_sources` 可查各来源可用编号；按指定 `source:id` 取一篇即可。
+
 ### 知网（CNKI）
 
 本地无匹配后，在开发仓库的 `nix develop .#cnki` 环境使用 `bin/paperlit remote --source cnki "关键词或题名" --json`。有知网期刊官网文章 URL 时可直接用 `remote <URL>` 获取稳定编号；`grab cnki:<id>` 仍是临时文件。区分主站拒绝访问、人工验证、无结果。验证码由用户在弹窗中完成，命令等待并自动恢复，不另开同一批请求。不要展示临时签名链接或会话文件。旧版系统命令可能没有此来源。

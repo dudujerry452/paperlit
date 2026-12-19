@@ -45,3 +45,11 @@ SQLite v3 保留原 `works.origin`，不改变 curated、remote-cache 或分组�
 `sha256sum /tmp/paperlit-grab/cnki/flsy.13f747e4f842b9f01600e2a6ad2a1252/paper.pdf`
 
 `c7df8bb152b56e069214dbb9447f6cbc30173b7b877d200683b49f340721d9c2`，与此前单独获取的期刊 PDF 相同。
+
+## 403：已知与未知
+
+主站同一窗口人工验证后检索成功，重建上下文后的详情请求和后续检索请求都曾返回 403。详情链接过期不能单独解释检索页也被拒。拒绝发生在下载之前，不足以推断未购买这篇论文。也没有证据确定是出口受限还是会话中断。
+
+- [Playwright 认证文档](https://playwright.dev/python/docs/auth)和 [storage_state 说明](https://playwright.dev/python/docs/api/class-browsercontext#browser-context-storage-state)：重建上下文可以恢复 Cookie、localStorage 等，但不会自动延续 sessionStorage，IndexedDB 也须明确启用。目前不能证明知网具体依赖哪一种状态。
+- 正常人工访问时，可以在机构入口确认显示的授权身份，从同一个浏览器窗口检索并自然点击结果。如果普通检索同样被拒，停止重复访问并向机构图书馆核实；只有在详情正常、单篇全文明确提示未订购时，才优先核实该刊的订购范围。
+- 诊断时区分主文档和嵌入框架；[goto](https://playwright.dev/python/docs/api/class-page#page-goto) 对有效 HTTP 错误响应不一定抛异常。现有监测记录上下文中最近的文档状态，多个页面并存时可能误归因。只记录阶段、域名、状态和时间，不记录签名地址、Cookie 和认证头。
