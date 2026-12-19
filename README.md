@@ -13,7 +13,7 @@
 从 [GitHub Releases](https://github.com/dudujerry452/paperlit/releases) 下载同版本的 `paperlit-v<版本>-x86_64-unknown-linux-gnu.tar.gz` 和 `.sha256`，在下载目录执行：
 
 ```sh
-name=paperlit-v0.2.0-x86_64-unknown-linux-gnu
+name=paperlit-v0.3.0-x86_64-unknown-linux-gnu
 sha256sum -c "$name.tar.gz.sha256"
 tar -xzf "$name.tar.gz"
 "$name/bin/paperlit" --version
@@ -21,7 +21,9 @@ tar -xzf "$name.tar.gz"
 
 压缩包提供 glibc 版程序、转换脚本、MarkItDown、模型清单、许可证和 skill；不包含模型权重、个人配置或文献库。语义检索需要 ONNX Runtime 和模型；PDF 转换需要下方 Python 依赖及 `PAPERLIT_PDF2MD` 指向解压后的 `share/paperlit/scripts/pdf2md.py`。NixOS 的宿主 flake 负责安装这些依赖并校验下载，目标机无需编译 Rust。
 
-维护者在干净的 x86_64 Linux 工作树运行 `scripts/release-linux.sh`（需要 Rust、Python 3.11+、patchelf、GNU tar 和 gzip），产物在 `target/dist/`。
+GitHub Actions 在拉取请求、`main` 推送和版本标签上运行 Rust 与知网离线测试。发布时将 `vX.Y.Z` 标签指向已测试的 `main` 提交并推送标签；只有标签与 `Cargo.toml` 的版本相符且测试通过，才会构建、校验并发布归档及校验文件。升级到 v0.3.0 前请先备份 catalog 和附件，避免新版写入后仍用旧版写库，见[迁移说明](docs/cnki.md)。
+
+本地打包时，维护者在干净的 x86_64 Linux 工作树运行 `scripts/release-linux.sh`（需要 Rust、Python 3.11+、patchelf、GNU tar 和 gzip），产物在 `target/dist/`。
 
 唯一需求来源：`REQUIREMENTS.md`。模型与文档转换 spike 证据：`spike/SPIKE.md`。
 
@@ -265,7 +267,7 @@ bin/paperlit remote --default keyword
 
 ### CNKI（中国知网）
 
-Linux 下在仓库根目录运行。默认的开发环境和其他来源不要求 Playwright；`#cnki` 额外提供浏览器及 Python 环境。不要把系统安装的旧版 `paperlit` 与仓库里的 `bin/paperlit` 混用。
+NixOS 双端安装包已配置 Python、Playwright 和 Chromium，可直接用 `paperlit remote --source cnki`。自行解压归档时，知网功能需要 Python 的 beautifulsoup4、requests、pdfminer.six、playwright 及匹配的 Chromium。以下是 Linux 开发仓库用法。默认的开发环境和其他来源不要求 Playwright；`#cnki` 额外提供浏览器及 Python 环境。不要把系统安装的旧版 `paperlit` 与仓库里的 `bin/paperlit` 混用。
 
 ```sh
 nix develop .#cnki

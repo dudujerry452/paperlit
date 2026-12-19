@@ -1,0 +1,61 @@
+name: Test and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - name: Offline CNKI fixtures
+        run: |
+          python3 -m pip install beautifulsoup4==4.14.3 playwright==1.57.0
+          python3 -m playwright install --with-deps chromium
+          python3 -B tests/cnki_browser.py -v
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check version and package the tagged commit
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+          scripts/release-linux.sh
+          cd target/dist
+          sha256sum -c *.sha256
+          tar -xzf *.tar.gz
+          test "$(./paperlit-*/bin/paperlit --version)" = "paperlit $version"
+      - name: Publish archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "paperlit $GITHUB_REF_NAME" target/dist/*.tar.gz target/dist/*.sha256
