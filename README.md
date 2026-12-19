@@ -1,4 +1,4 @@
-# paperlit — M5
+# paperlit
 
 本地优先的文献资产管理器。已完成：
 
@@ -8,7 +8,20 @@
 - **M5**：`paperlit` skill + 项目级 local-first 契约
 - 热路径：`paperlit read "<query>" --path`
 
-完整 Nix package / 模型分发（M6）尚未实现。
+## Linux Release
+
+从 [GitHub Releases](https://github.com/dudujerry452/paperlit/releases) 下载同版本的 `paperlit-v<版本>-x86_64-unknown-linux-gnu.tar.gz` 和 `.sha256`，在下载目录执行：
+
+```sh
+name=paperlit-v0.2.0-x86_64-unknown-linux-gnu
+sha256sum -c "$name.tar.gz.sha256"
+tar -xzf "$name.tar.gz"
+"$name/bin/paperlit" --version
+```
+
+压缩包提供 glibc 版程序、转换脚本、MarkItDown、模型清单、许可证和 skill；不包含模型权重、个人配置或文献库。语义检索需要 ONNX Runtime 和模型；PDF 转换需要下方 Python 依赖及 `PAPERLIT_PDF2MD` 指向解压后的 `share/paperlit/scripts/pdf2md.py`。NixOS 的宿主 flake 负责安装这些依赖并校验下载，目标机无需编译 Rust。
+
+维护者在干净的 x86_64 Linux 工作树运行 `scripts/release-linux.sh`（需要 Rust、Python 3.11+、patchelf、GNU tar 和 gzip），产物在 `target/dist/`。
 
 唯一需求来源：`REQUIREMENTS.md`。模型与文档转换 spike 证据：`spike/SPIKE.md`。
 
@@ -324,6 +337,6 @@ paperlit find "Non-Gaussian transport"                # [LOCAL·promoted]
 - 语义索引存在 `catalog.db` 的 `chunks` 表（REQUIREMENTS 第 9 节），
   没有单独的 `index.db`。
 - `low_quality` 文本不进入语义索引。
-- 未实现：完整 Nix package、模型分发、`model fetch`。
+- 本仓库 flake 提供开发环境；NixOS 安装在宿主 flake 中维护。`model fetch` 尚未实现。
 - 远端报告写入 `remote-report` role；`curate` 后由 `reindex --semantic`
   纳入语义索引（`reindex` 需显式运行）。

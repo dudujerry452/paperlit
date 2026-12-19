@@ -3,7 +3,7 @@
 - **状态**：draft v0.6（M2 spike 完成；模型路线已定）
 - **日期**：2026-11-21
 - **工作目录**：`~/paperlit`
-- **目标产物**：Rust 主程序 `paperlit` + vendored MarkItDown 文档转换 + 预构建 ONNX fp16 语义模型；Nix 从源码构建，构建期下载并校验模型。
+- **目标产物**：Rust 主程序 `paperlit` + vendored MarkItDown 文档转换 + 预构建 ONNX fp16 语义模型；Nix 安装校验过的 GitHub Release，单独下载并校验模型。
 - **本文档范围**：需求与已确定的技术决定。实现从 M1 开始。
 
 > Spike 证据与复现命令见 `spike/SPIKE.md`。
@@ -41,7 +41,7 @@
 - 语义模型：预构建 ONNX fp16 `multilingual-e5-base`，ONNX Runtime 推理。
 - 来源与状态：`curated` / `remote-cache` / `origin` / `promote`。
 - 维护：`doctor`、`stats`、`reindex`。
-- Nix：从源码构建程序；构建期下载并校验模型。
+- Nix：按版本和哈希安装预编译 Release；构建期下载并校验模型。
 
 ### 2.3 非目标
 
@@ -55,7 +55,7 @@
 - **v1 不做 OCR**；扫描版 PDF 标 `low_quality`。
 - v1 不要求 ANN/向量数据库；小规模暴力检索即可。
 - 不把模型编译进二进制。
-- **Nix 不以预编译二进制形式打包程序**；从源码构建。
+- **Nix 部署不在目标主机编译 Rust**；使用固定版本和 SHA-256 的 Release。
 - **不使用第三方 GGUF**；不使用 llama.cpp；不做构建期模型转换。
 - **模型使用预构建 ONNX fp16**，构建期下载并校验 SHA-256。
 
@@ -65,7 +65,7 @@
 - **G2 本地语义查询**：跨语言（中→英）语义检索，离线可用。
 - **G3 资产级管理**：每篇论文一个稳定 `work_id`；PDF、文本、笔记、图表、远端报告都是附件。
 - **G4 来源可见**：本地索引只含 curated；远端结果单独返回并强制 `[REMOTE]`。
-- **G5 Nix 构建简单可复现**：从源码构建 Rust；构建期下载 ONNX 模型与 tokenizer 并校验；无 torch/transformers。
+- **G5 Nix 构建简单可复现**：从 Release 安装 Rust 程序；构建期下载 ONNX 模型与 tokenizer 并校验；无 torch/transformers。
 - **G6 共享目录可覆盖**：`PAPERLIT_MODEL_DIR`/`--model-dir` 可指向共享模型目录。
 - **G7 agent 契约**：通过 skill 把 local-first 与 provenance 变成硬规则。
 
@@ -277,7 +277,7 @@ paperlit version
 
 ## 7. 非功能需求
 
-- **NFR-1 构建形态**：Rust 主程序从源码构建；文档转换由 Nix 打包的 vendored MarkItDown 提供；模型为外部 ONNX 资产。不依赖 Docker/PostgreSQL/外部模型服务。
+- **NFR-1 构建形态**：Rust 主程序在发布时从源码构建一次；文档转换由 Nix 打包的 vendored MarkItDown 提供；模型为外部 ONNX 资产。不依赖 Docker/PostgreSQL/外部模型服务。
 - **NFR-2 模型**：预构建 ONNX fp16；构建期下载并校验；运行时不下载。
 - **NFR-3 离线**：本地 `find/search/get` 在断网时完整可用。
 - **NFR-4 平台**：Linux x86_64（NixOS/WSL）优先；macOS 可选。
@@ -293,7 +293,7 @@ paperlit version
 - **NFR-10 可复现**：`Cargo.lock`、ONNX Runtime 版本、模型 SHA-256、tokenizer SHA-256、MarkItDown 版本、schema 版本全部固定。
 - **NFR-11 许可**：模型 MIT、MarkItDown MIT、ONNX Runtime MIT、crate 许可兼容；附 attribution。
 - **NFR-12 可测试**：单元 + 集成 + 固定查询集；必须有断网测试。
-- **NFR-13 Nix**：`flake.nix` 提供 `devShell` 与 package；从源码构建；构建期下载模型；`nix build` 可复现。
+- **NFR-13 Nix**：项目 flake 提供 `devShell`；宿主 flake 从 Release 安装并下载模型；`nix build` 可复现。
 - **NFR-14 兼容**：SQLite 可迁移；索引可删重建；索引格式不是长期 API。
 - **NFR-15 共享目录**：支持只读/可写；并发 fetch 加锁；路径可配置。
 - **NFR-16 构建时间**：无模型转换；首次构建主要是 Rust + ONNX Runtime，明显短于 GGUF 方案。
@@ -489,14 +489,9 @@ paperlit curate <work_id>             # remote-cache -> curated
 ### 12.1 一般约束
 
 - Rust stable；`rust-toolchain.toml`；`Cargo.lock`。
-- Nix 不从网络拉取预编译 `paperlit`；从源码构建。
-- `flake.nix` 输出：
-  - `packages.<system>.paperlit`
-  - `packages.<system>.default`
-  - `devShells.<system>.default`
-  - `overlays.default`
-  - `checks.<system>.paperlit`
-- `buildRustPackage` + `cargoLock` + `vendorHash`。
+- 发布端用 `cargo build --locked --release`，打包程序、转换脚本、模型清单、许可证与 skill。
+- 项目 flake 提供 `devShells.<system>.default`，宿主 flake 提供 `packages.x86_64-linux.paperlit`、`checks.x86_64-linux.paperlit` 和 overlay。
+- 部署用 `fetchurl` 锁定 GitHub Release 和 SHA-256；Nix 修正 ELF 解释器与运行库路径。
 - 文档转换：vendored `vendor/markitdown` + `pdfminer.six`。
 - 模型：构建期 `fetchurl` 下载 ONNX + tokenizer，校验 SHA-256，安装到 store。
 - 推理：Nix 提供 `onnxruntime`；Rust `ort` crate 使用 `load-dynamic`/`ORT_DYLIB_PATH`，或退回 Python helper。
@@ -578,7 +573,7 @@ sha256 校验
 ### 13.6 构建
 
 - `nix develop` 可用。
-- `nix build .#paperlit` 成功；从源码构建。
+- 宿主 flake 的 `nix build .#paperlit` 成功；不触发 Rust 编译。
 - 构建期下载 ONNX/tokenizer 并校验 SHA-256。
 - 不构建/转换模型；不需要 torch/transformers。
 - 运行时 `model-info` 指向 store；`PAPERLIT_MODEL_DIR` 可覆盖。

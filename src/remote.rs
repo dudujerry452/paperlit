@@ -694,7 +694,11 @@ fn check_identifiers(conn: &rusqlite::Connection, result: &RemoteResult) -> Resu
     Ok(())
 }
 
-const HTTP_USER_AGENT: &str = "paperlit/0.1 (+https://github.com/dudujerry452/paperlit)";
+const HTTP_USER_AGENT: &str = concat!(
+    "paperlit/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/dudujerry452/paperlit)"
+);
 
 fn curl_program() -> String {
     std::env::var("PAPERLIT_CURL").unwrap_or_else(|_| "curl".to_string())

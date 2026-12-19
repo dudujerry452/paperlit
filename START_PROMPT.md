@@ -22,9 +22,9 @@
 
 ## 已锁定的决定（不要重新讨论）
 
-- Rust 主程序；Nix 从源码构建，后续 vendor 进主 flake。
+- Rust 主程序发布时构建一次；Nix 下载固定版本和哈希的 GitHub Release，模型另行校验。
 - 文档转换：使用已 vendor 的 MarkItDown v0.1.4（`vendor/markitdown`）；PDF 已 patch 出 `## Page N`；**不要用 pymupdf4llm**。
-- 语义模型：预构建 **ONNX fp16**（`Xenova/multilingual-e5-small`），ONNX Runtime 推理。
+- 语义模型：预构建 **ONNX fp16**（`Xenova/multilingual-e5-base`），ONNX Runtime 推理。
 - **不要使用 llama.cpp、GGUF、torch/transformers，也不要做构建期模型转换。**
 - 模型目录包含 `model.onnx`、`tokenizer.json`、`model.json`、`LICENSE`；hash 见 `REQUIREMENTS.md` 第 8.2 节。
 - 数据目录：`$XDG_DATA_HOME/paperlit`；语料默认在数据目录的 `library/` 下，`PAPERLIT_ROOT` 可覆盖。保留 `~/papers` 原件。
@@ -53,10 +53,10 @@
 
 只做以下内容：
 
-- `flake.nix` 增加 `packages.<system>.paperlit` 与 `packages.default`。
-- 用 `rustPlatform.buildRustPackage` + `cargoLock` + `vendorHash` 从源码构建。
+- 项目 flake 提供开发环境，宿主 flake 提供 `packages.x86_64-linux.paperlit`。
+- 用 `scripts/release-linux.sh` 打包，宿主 Nix 使用固定哈希的 Release。
 - 构建期 `fetchurl` 下载 ONNX fp16 与 tokenizer，校验 SHA-256，安装到
-  `$out/share/paperlit/models/multilingual-e5-small/<version>/`。
+  `$out/share/paperlit/models/multilingual-e5-base/<version>/`。
 - wrapper 注入 `PAPERLIT_MODEL_DIR`、`PAPERLIT_PDF2MD`、`ORT_DYLIB_PATH`；
   不硬编码用户 home。
 - 文档转换：vendored MarkItDown + pdfminer.six 由 Nix 打包，不联网、不 pip。
@@ -68,7 +68,7 @@
 
 ## M6 验收
 
-- `nix build .#paperlit` 成功；从源码构建，不使用预编译 paperlit。
+- 在宿主 flake 运行 `nix build .#paperlit` 成功，使用预编译 paperlit。
 - 构建期下载并校验 ONNX/tokenizer SHA-256。
 - 运行时 `model-info` 指向 store；`PAPERLIT_MODEL_DIR` 可覆盖。
 - 断网运行 `find/search` 正常。
