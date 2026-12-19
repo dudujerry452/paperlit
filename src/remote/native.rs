@@ -134,7 +134,7 @@ fn search(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>
         }
         "openalex" | "biorxiv" => {
             const FIELDS: &str =
-                "id,doi,title,publication_date,cited_by_count,abstract_inverted_index";
+                "id,doi,title,publication_date,cited_by_count,abstract_inverted_index,authorships,best_oa_location";
             let mut params = vec![("search", query), ("per_page", &count), ("select", FIELDS)];
             if strategy == "biorxiv" {
                 params.push(("filter", "primary_location.source.id:S4306402567"));
@@ -237,6 +237,8 @@ fn encode_path(s: &str) -> String {
 }
 
 fn alpha_paper(id: &str) -> Result<RemoteResult> {
+    // As in orx, keep the requested revision for the document. Only the
+    // feed and the public landing page are keyed by the versionless id.
     let path = encode_path(id);
     let md = match Service::Web.get(&format!("/overview/{path}.md"), &[]) {
         Err(e) if crate::error::exit_code(&e) == 3 => {

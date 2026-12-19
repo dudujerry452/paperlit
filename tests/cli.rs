@@ -637,9 +637,17 @@ fn serve_alphaxiv(mut stream: TcpStream, mode: &str) {
             .to_lowercase()
             .contains("authorization: bearer fixture-only")
     {
-        let work = r#"{"id":"https://openalex.org/W123","doi":"https://doi.org/10.1101/1234","title":"Remote FGF Paper","cited_by_count":42,"abstract_inverted_index":{"science":[1],"Open":[0]},"authorships":[{"author":{"display_name":"Alice Example"}}]}"#;
+        let work = r#"{
+            "id":"https://openalex.org/W123", "doi":"https://doi.org/10.1101/1234",
+            "title":"Remote FGF Paper", "cited_by_count":42,
+            "abstract_inverted_index":{"science":[1],"Open":[0]},
+            "best_oa_location":{"pdf_url":"https://example.org/fixture.pdf"},
+            "authorships":[{"author":{"display_name":"Alice Example"}}]
+        }"#;
         let body = match path {
-            "/works" if target.contains("S4306402567") => format!(r#"{{"results":[{work}]}}"#),
+            "/works" if target.contains("S4306402567") && target.contains("authorships") => {
+                format!(r#"{{"results":[{work}]}}"#)
+            }
             "/works" => r#"{"results":[{"id":"https://openalex.org/W123","title":"Test"}]}"#.into(),
             "/works/W123" | "/works/doi:10.1101/1234" => work.into(),
             _ => "{}".into(),
@@ -658,7 +666,13 @@ fn serve_alphaxiv(mut stream: TcpStream, mode: &str) {
         && target.contains("email=test%40example.org")
         && target.contains("tool=orx")
     {
-        ("200 OK", "text/xml", r#"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>12345678</PMID><Article><ArticleTitle>A <i>study</i></ArticleTitle><Abstract><AbstractText Label="RESULTS">Example</AbstractText></Abstract><ArticleDate><Year>2021</Year><Month>Sep</Month></ArticleDate></Article></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="doi">10.1234/test</ArticleId></ArticleIdList></PubmedData></PubmedArticle></PubmedArticleSet>"#.into())
+        ("200 OK", "text/xml", r#"<PubmedArticleSet><PubmedArticle>
+            <MedlineCitation><PMID>12345678</PMID><Article>
+            <ArticleTitle>A <i>study</i></ArticleTitle>
+            <Abstract><AbstractText Label="RESULTS">Example</AbstractText></Abstract>
+            <ArticleDate><Year>2021</Year><Month>Sep</Month></ArticleDate></Article></MedlineCitation>
+            <PubmedData><ArticleIdList><ArticleId IdType="doi">10.1234/test</ArticleId></ArticleIdList></PubmedData>
+            </PubmedArticle></PubmedArticleSet>"#.into())
     } else if path == "/abs/2601.10001.md" {
         ("200 OK", "text/markdown", fake_paper_text("2601.10001"))
     } else if let Some(rest) = path.strip_prefix("/overview/") {
@@ -727,6 +741,8 @@ fn native_discovery_and_id_routes() {
         "remote snippet"
     );
     assert_eq!(lookup("2601.10001", "keyword")["title"], "Remote FGF Paper");
+    let missing = run_env(&data, &["remote", "2601.10002"], &server.env());
+    assert_eq!(missing.status.code(), Some(3));
     assert_eq!(lookup("query", "openalex")["id"], "W123");
     let oa = lookup("openalex:10.1101/1234", "keyword");
     assert_eq!(oa["abstract"], "Open science");
@@ -936,6 +952,22 @@ fn promote_curate_flag_and_failure() {
     let work = json(&out);
     assert_eq!(work["status"], "curated");
     assert_eq!(work["origin"], "remote:openalex:W123");
+
+    // Retry a missing PDF on an existing work without a stored OA link.
+    let mut retry = ok.env();
+    retry.push((
+        "PAPERLIT_CURL",
+        fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
+    ));
+    retry.push(("PAPERLIT_PDF2MD", "/missing-fixture".into()));
+    let again = run_env(&data, &["promote", "openalex:W123", "--json"], &retry);
+    let updated = json(&again);
+    assert_eq!(updated["work_id"], work["work_id"]);
+    assert!(updated["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["role"] == "pdf"));
 
     let failing = fake_alphaxiv("http500");
     let mut fail_extra = failing.env();

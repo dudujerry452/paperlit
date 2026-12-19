@@ -678,8 +678,9 @@ fn check_identifiers(conn: &rusqlite::Connection, result: &RemoteResult) -> Resu
     if let Some(arxiv) = result.arxiv_id.as_deref().map(text::normalize_arxiv) {
         let owner: Option<String> = conn
             .query_row(
-                "SELECT work_id FROM works WHERE arxiv_norm=?1",
-                params![arxiv],
+                "SELECT work_id FROM works WHERE arxiv_norm=?1
+                 OR arxiv_norm GLOB ?1 || 'v[0-9]*' LIMIT 1",
+                params![native::versionless_id(&arxiv)],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1604,6 +1605,22 @@ We present a method.\n\
             json_pdf_url(&value).as_deref(),
             Some("https://example.org/paper.pdf")
         );
+    }
+
+    #[test]
+    fn versioned_promotions_detect_existing_work() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE works(work_id TEXT, arxiv_norm TEXT);
+            INSERT INTO works VALUES ('example','2401.12345v1');",
+        )
+        .unwrap();
+        let mut result = RemoteResult::new("alphaxiv", "2401.12345v2");
+        result.arxiv_id = Some(result.id.clone());
+        assert!(check_identifiers(&conn, &result)
+            .unwrap_err()
+            .to_string()
+            .contains("example"));
     }
 
     #[test]
