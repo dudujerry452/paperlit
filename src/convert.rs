@@ -116,20 +116,20 @@ fn helper() -> Result<(PathBuf, PathBuf)> {
 }
 
 fn find_repo_script() -> Option<PathBuf> {
-    if let Some(dir) = option_env!("CARGO_MANIFEST_DIR") {
-        let p = Path::new(dir).join("scripts/pdf2md.py");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
     let exe = std::env::current_exe().ok()?;
-    for ancestor in exe.ancestors() {
-        let p = ancestor.join("scripts/pdf2md.py");
-        if p.is_file() {
-            return Some(p);
-        }
+    // Release: <prefix>/bin/paperlit. Development: <repo>/target/[triple/]profile/.
+    // Do not compile the build user's absolute CARGO_MANIFEST_DIR into a release.
+    let prefix = exe.parent()?.parent()?;
+    let bundled = prefix.join("share/paperlit/scripts/pdf2md.py");
+    if bundled.is_file() {
+        return Some(bundled);
     }
-    None
+    let target = prefix
+        .ancestors()
+        .take(3)
+        .find(|dir| dir.ends_with("target"))?;
+    let script = target.parent()?.join("scripts/pdf2md.py");
+    script.is_file().then_some(script)
 }
 
 pub fn write_atomic(target: &Path, data: &[u8]) -> Result<()> {

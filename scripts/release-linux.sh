@@ -20,6 +20,11 @@ install -m755 "${CARGO_TARGET_DIR:-target}/release/paperlit" "$bin"
 [[ $("$bin" --version) == "paperlit $version" ]]
 # The build host may be NixOS. Distribute a normal glibc ELF; Nix consumers
 # will patch the interpreter and library search path for their own store.
+if grep -aFq "$HOME/" "$bin"; then
+  echo "Refusing to ship a binary containing a build-home path" >&2
+  exit 1
+fi
+patchelf --set-rpath '' "$bin"
 patchelf --remove-rpath "$bin"
 patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 "$bin"
 git archive HEAD -- scripts/pdf2md.py model/model.json model/LICENSE \
