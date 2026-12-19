@@ -242,9 +242,12 @@ fn parse_paper_text(r: &mut RemoteResult, text: &str) {
     let header_end = header_region_end(&lines, idx);
     let title_idx = find_title_line(&lines, idx, header_end);
     if let Some(line) = lines.get(title_idx) {
-        let mut title = line.trim().trim_start_matches('#').trim().to_string();
+        let report_title = detailed_report_title(line);
+        let mut title = report_title
+            .unwrap_or_else(|| line.trim().trim_start_matches('#').trim())
+            .to_string();
         let mut next = title_idx + 1;
-        while next < header_end {
+        while report_title.is_none() && next < header_end {
             let candidate = lines[next].trim();
             if candidate.is_empty() {
                 next += 1;
@@ -418,11 +421,21 @@ fn plausible_title_line(line: &str) -> bool {
     t.split_whitespace().count() >= 2 && t.chars().count() >= 8
 }
 
+// Some alphaXiv overview pages put a prose introduction before the actual title.
+fn detailed_report_title(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix("## Detailed Report:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 /// Pick the title start: a Markdown heading inside the header region wins,
 /// otherwise the longest plausible header line (the real title is almost
 /// always longer than venue/editor boilerplate and short author lines).
 fn find_title_line(lines: &[&str], start: usize, end: usize) -> usize {
-    if let Some(i) = (start..end).find(|&i| lines[i].trim_start().starts_with("# ")) {
+    if let Some(i) = (start..end).find(|&i| {
+        lines[i].trim_start().starts_with("# ") || detailed_report_title(lines[i]).is_some()
+    }) {
         return i;
     }
     let candidates = lines
@@ -1587,6 +1600,18 @@ mod tests {
         let mut r = RemoteResult::new("alphaxiv", id);
         parse_paper_text(&mut r, text);
         r.title
+    }
+
+    #[test]
+    fn title_from_alphaxiv_detailed_report_not_prose() {
+        let text = "alphaXiv: https://www.alphaxiv.org/abs/1812.08434\n\n\
+This report provides a detailed analysis of a paper and begins with a long introduction.\n\n\
+---\n\n## Detailed Report: Graph Neural Networks: A Review of Methods and Applications\n\n\
+### 1. Authors\n\nA long paragraph that must not be used as the title of the paper.\n";
+        assert_eq!(
+            parsed_title("1812.08434", text),
+            "Graph Neural Networks: A Review of Methods and Applications"
+        );
     }
 
     #[test]
