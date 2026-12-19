@@ -1,6 +1,18 @@
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Citation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -53,6 +65,13 @@ pub struct Work {
     pub year: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub venue: Option<String>,
+    pub source: String,
+    pub source_id: Option<String>,
+    pub source_url: Option<String>,
+    #[serde(rename = "abstract", skip_serializing_if = "Option::is_none")]
+    pub abstract_text: Option<String>,
+    #[serde(flatten)]
+    pub citation: Citation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doi: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,11 +109,7 @@ impl Work {
     }
 
     pub fn source(&self) -> &str {
-        if self.origin.starts_with("remote:") {
-            "remote"
-        } else {
-            "local"
-        }
+        &self.source
     }
 
     pub fn pdf_path(&self) -> Option<&PathBuf> {

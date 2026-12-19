@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::model::{AliasRecord, FileRecord, Kind, Work};
-use crate::schema::{CREATE_SQL, GROUPS_SQL, SCHEMA_VERSION};
+use crate::model::{AliasRecord, Citation, FileRecord, Kind, Work};
+use crate::schema::{CREATE_SQL, GROUPS_SQL, SCHEMA_VERSION, SOURCES_SQL};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -92,19 +92,25 @@ fn migrate(conn: &Connection) -> Result<()> {
              upgrade paperlit or restore a backup"
         );
     }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
     if version == 0 {
         conn.execute_batch(CREATE_SQL)?;
     }
     if version < 2 {
         conn.execute_batch(GROUPS_SQL)?;
     }
-    if version < SCHEMA_VERSION {
+    if version < 3 {
+        conn.execute_batch(SOURCES_SQL)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
             params![SCHEMA_VERSION.to_string()],
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -154,27 +160,63 @@ pub fn rebuild_fts(conn: &Connection) -> Result<()> {
 }
 
 pub fn load_work(conn: &Connection, work_id: &str) -> Result<Option<Work>> {
-    let row = conn
+    // Read-only commands must also work before a v1/v2 catalog is migrated.
+    let extra = if schema_version(conn)? >= 3 {
+        "source, source_id, source_url, volume, issue, pages, keywords"
+    } else {
+        "NULL, NULL, NULL, NULL, NULL, NULL, '[]'"
+    };
+    let Some(mut work) = conn
         .query_row(
-            "SELECT work_id, kind, title, year, venue, doi, arxiv_id, status, origin
-             FROM works WHERE work_id = ?1",
+            &format!(
+                "SELECT work_id, kind, title, year, venue, doi, arxiv_id, status, origin,
+                  abstract, {extra} FROM works WHERE work_id = ?1"
+            ),
             params![work_id],
             |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                ))
+                let origin: String = r.get(8)?;
+                let legacy = origin
+                    .strip_prefix("remote:")
+                    .and_then(|s| s.split_once(':'));
+                Ok(Work {
+                    work_id: r.get(0)?,
+                    kind: Kind::parse(&r.get::<_, String>(1)?).unwrap_or(Kind::Paper),
+                    title: r.get(2)?,
+                    year: r.get(3)?,
+                    venue: r.get(4)?,
+                    doi: r.get(5)?,
+                    arxiv_id: r.get(6)?,
+                    status: r.get(7)?,
+                    abstract_text: r.get(9)?,
+                    source: r
+                        .get::<_, Option<String>>(10)?
+                        .unwrap_or_else(|| legacy.map_or("local", |(s, _)| s).to_owned()),
+                    source_id: r
+                        .get::<_, Option<String>>(11)?
+                        .or_else(|| legacy.map(|(_, id)| id.to_owned())),
+                    source_url: r.get(12)?,
+                    origin,
+                    citation: Citation {
+                        volume: r.get(13)?,
+                        issue: r.get(14)?,
+                        pages: r.get(15)?,
+                        keywords: serde_json::from_str(&r.get::<_, String>(16)?).map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                16,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })?,
+                    },
+                    authors: vec![],
+                    aliases: vec![],
+                    files: vec![],
+                    groups: vec![],
+                })
             },
         )
-        .optional()?;
-    let Some((work_id, kind, title, year, venue, doi, arxiv_id, status, origin)) = row else {
+        .optional()?
+    else {
         return Ok(None);
     };
 
@@ -230,21 +272,11 @@ pub fn load_work(conn: &Connection, work_id: &str) -> Result<Option<Work>> {
         Vec::new()
     };
 
-    Ok(Some(Work {
-        work_id,
-        kind: Kind::parse(&kind).unwrap_or(Kind::Paper),
-        title,
-        year,
-        venue,
-        doi,
-        arxiv_id,
-        status,
-        origin,
-        authors,
-        aliases,
-        files,
-        groups,
-    }))
+    work.authors = authors;
+    work.aliases = aliases;
+    work.files = files;
+    work.groups = groups;
+    Ok(Some(work))
 }
 
 pub fn work_id_exists(conn: &Connection, work_id: &str) -> Result<bool> {

@@ -1,10 +1,27 @@
-//! SQLite schema (version 2).
+//! SQLite schema (version 3).
 //!
 //! Tables follow REQUIREMENTS.md section 9.  `chunks` and `tags` are created
 //! now so M3 can add semantics without a breaking migration.  Version 2 adds
 //! the `groups` / `work_groups` tables (FR-GROUP).
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+// Preserve the immutable origin, including colons inside the source-specific ID.
+// Local imports have no provider ID. Old catalogs did not store landing URLs.
+pub const SOURCES_SQL: &str = r#"
+ALTER TABLE works ADD COLUMN source TEXT NOT NULL DEFAULT 'local';
+ALTER TABLE works ADD COLUMN source_id TEXT;
+ALTER TABLE works ADD COLUMN source_url TEXT;
+ALTER TABLE works ADD COLUMN volume TEXT;
+ALTER TABLE works ADD COLUMN issue TEXT;
+ALTER TABLE works ADD COLUMN pages TEXT;
+ALTER TABLE works ADD COLUMN keywords TEXT NOT NULL DEFAULT '[]';
+UPDATE works SET
+    source = substr(origin, 8, instr(substr(origin, 8), ':') - 1),
+    source_id = substr(origin, 8 + instr(substr(origin, 8), ':'))
+WHERE origin LIKE 'remote:%:%';
+CREATE INDEX ix_works_source ON works(source, source_id);
+"#;
 
 /// Version 1 -> 2 additions (idempotent, so a fresh v1 catalog also gets them).
 pub const GROUPS_SQL: &str = r#"

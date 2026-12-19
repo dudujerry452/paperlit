@@ -18,7 +18,7 @@ use crate::convert::{self, write_atomic, ConvertOptions, ConvertedText};
 use crate::db::{self, file_id_for_path, load_work, now, open_optional_rw, record_event};
 use crate::error::{fail, not_found, unavailable};
 use crate::metadata::sha256_file;
-use crate::model::Work;
+use crate::model::{Citation, Work};
 use crate::text;
 
 const SOURCES: &[&str] = &["alphaxiv", "openalex", "biorxiv", "pubmed"];
@@ -36,6 +36,10 @@ pub struct RemoteResult {
     pub id: String,
     pub title: String,
     pub authors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    #[serde(flatten)]
+    pub citation: Citation,
     pub year: Option<i64>,
     pub published: Option<String>,
     pub doi: Option<String>,
@@ -63,6 +67,8 @@ impl RemoteResult {
             id: id.to_string(),
             title: String::new(),
             authors: Vec::new(),
+            venue: None,
+            citation: Citation::default(),
             year: None,
             published: None,
             doi: None,
@@ -618,6 +624,20 @@ fn render_report(r: &RemoteResult) -> String {
     if let Some(arxiv) = &r.arxiv_id {
         out.push_str(&format!("arxiv: {arxiv}\n"));
     }
+    for (name, value) in [
+        ("url", &r.url),
+        ("venue", &r.venue),
+        ("volume", &r.citation.volume),
+        ("issue", &r.citation.issue),
+        ("pages", &r.citation.pages),
+    ] {
+        if let Some(value) = value {
+            out.push_str(&format!("{name}: {value}\n"));
+        }
+    }
+    if !r.citation.keywords.is_empty() {
+        out.push_str(&format!("keywords: {}\n", r.citation.keywords.join("; ")));
+    }
     out.push_str(&format!("origin: {}\n", r.provenance));
     out.push_str("---\n\n");
     out.push_str(&render_body(r));
@@ -1130,7 +1150,7 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             ))
         }
     };
-    let Some(mut conn) = open_optional_rw(&cfg.db_path())? else {
+    let Some(mut conn) = db::open_optional_rw_migrated(&cfg.db_path())? else {
         return Err(unavailable("catalog not initialized; run `paperlit init`"));
     };
     let origin = format!("remote:{source}:{id}");
@@ -1200,8 +1220,10 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
     tx.execute(
         "INSERT INTO works(
             work_id, kind, title, title_norm, year, doi, doi_norm, arxiv_id, arxiv_norm,
-            status, origin, created_at, updated_at, curated_at)
-         VALUES (?1, 'paper', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+            status, origin, created_at, updated_at, curated_at,
+            source, source_id, source_url, venue, abstract, volume, issue, pages, keywords)
+         VALUES (?1, 'paper', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12,
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             work_id,
             result.title,
@@ -1215,6 +1237,15 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             origin,
             ts,
             curated_at,
+            source,
+            id,
+            result.url,
+            result.venue,
+            result.abstract_text,
+            result.citation.volume,
+            result.citation.issue,
+            result.citation.pages,
+            serde_json::to_string(&result.citation.keywords)?,
         ],
     )?;
     for (i, author) in result.authors.iter().enumerate() {
@@ -1313,6 +1344,11 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
 #[derive(Debug, Clone, Serialize)]
 pub struct GrabResult {
     pub source: String,
+    pub url: Option<String>,
+    pub authors: Vec<String>,
+    pub venue: Option<String>,
+    #[serde(flatten)]
+    pub citation: Citation,
     pub id: String,
     pub title: String,
     pub year: Option<i64>,
@@ -1434,6 +1470,10 @@ pub(crate) fn grab_with_warnings(
         source,
         id,
         title: result.title,
+        url: result.url,
+        authors: result.authors,
+        venue: result.venue,
+        citation: result.citation,
         year: result.year,
         doi: result.doi,
         arxiv_id: result.arxiv_id,
