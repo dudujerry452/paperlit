@@ -104,7 +104,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remote search via orx. Read-only; results are marked [REMOTE].
+    /// Native remote search. Read-only; results are marked [REMOTE].
     Remote {
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,

@@ -1,8 +1,14 @@
 //! End-to-end tests against the real binary.
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -22,9 +28,9 @@ fn run_env(data: &Path, args: &[&str], extra: &[(&str, String)]) -> Output {
         .env_remove("PAPERLIT_ROOT")
         .env_remove("PAPERLIT_MODEL_DIR")
         .env_remove("PAPERLIT_PDF2MD")
-        .env_remove("PAPERLIT_ORX")
         .env_remove("PAPERLIT_CURL")
-        .env_remove("FAKE_ORX_MODE");
+        .env_remove("ALPHAXIV_API_URL")
+        .env_remove("ALPHAXIV_WEB_URL");
     for (key, value) in extra {
         cmd.env(key, value);
     }
@@ -511,20 +517,9 @@ fn semantic_search_when_model_and_ort_are_available() {
     assert!(hits[0]["coverage"].as_f64().unwrap() > 0.0);
 }
 
-fn fake_orx(dir: &Path) -> PathBuf {
-    let script = dir.join("orx-fake.sh");
-    fs::write(
-        &script,
-        r#"#!/bin/sh
-mode="${FAKE_ORX_MODE:-ok}"
-if [ "$1" = "discover" ]; then
-  if [ "$mode" = "fail" ]; then echo "network down" >&2; exit 1; fi
-  if [ "$mode" = "empty" ]; then echo "[]"; exit 0; fi
-  cat <<'JSON'
-[
+const FAKE_DISCOVER_JSON: &str = r#"[
   {
-    "source": "alphaxiv",
-    "id": "2610.40113",
+    "paperId": "2610.40113",
     "title": "Remote FGF Paper",
     "abstract": "A remote paper about fractional Gaussian fields.",
     "publicationDate": "2026-10-29T14:13:07.000Z",
@@ -532,52 +527,235 @@ if [ "$1" = "discover" ]; then
     "snippets": [{"snippet": "remote snippet"}]
   },
   {
-    "source": "alphaxiv",
-    "id": "2609.18375",
+    "paperId": "2609.18375",
     "title": "Another Remote Paper",
     "abstract": "Another abstract.",
     "publicationDate": "2026-09-16T09:31:19.000Z",
     "votes": 1,
     "snippets": []
   }
-]
-JSON
-  exit 0
-fi
-if [ "$1" = "paper" ]; then
-  if [ "$mode" = "fail" ]; then echo "network down" >&2; exit 1; fi
-  ID="$2"
-  printf '# Remote FGF Paper\n'
-  printf 'Alice Example, Bob Example\n'
-  printf '2026-10-29 · 3 citations\n'
-  printf 'DOI: https://doi.org/10.9999/%s\n' "$ID"
-  printf '\n'
-  printf 'Remote abstract about fractional Gaussian fields and correlated media.\n'
-  exit 0
-fi
-echo "unexpected orx args: $*" >&2
-exit 2
-"#,
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&script, perms).unwrap();
+]"#;
+
+struct FakeAlphaxiv {
+    url: String,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+fn fake_alphaxiv(mode: &'static str) -> FakeAlphaxiv {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake alphaXiv server");
+    let addr = listener.local_addr().expect("fake alphaXiv address");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking fake alphaXiv listener");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        while !stop_thread.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => serve_alphaxiv(stream, mode),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    FakeAlphaxiv {
+        url: format!("http://{addr}"),
+        stop,
+        handle: Some(handle),
     }
-    script
+}
+
+impl FakeAlphaxiv {
+    fn env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("ALPHAXIV_API_URL", self.url.clone()),
+            ("ALPHAXIV_WEB_URL", self.url.clone()),
+            ("OPENALEX_API_URL", self.url.clone()),
+            ("OPENALEX_MAILTO", "test@example.org".into()),
+            ("OPENALEX_API_KEY", "fixture-only".into()),
+            ("BIORXIV_API_URL", self.url.clone()),
+            ("PUBMED_API_URL", self.url.clone()),
+            ("NCBI_EMAIL", "test@example.org".into()),
+        ]
+    }
+}
+
+impl Drop for FakeAlphaxiv {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve_alphaxiv(mut stream: TcpStream, mode: &str) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 512];
+    while !head.windows(4).any(|x| x == b"\r\n\r\n") && head.len() < 8192 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let request_line = head.lines().next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    let path = target
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(target)
+        .trim_end_matches('/');
+    let discover = path == "/search/v2/paper/discover/keyword"
+        || path == "/search/v2/paper/discover/embedding";
+    let (status, content_type, body) = if method != "GET" {
+        (
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "not found".to_string(),
+        )
+    } else if discover {
+        match mode {
+            "empty" => ("200 OK", "application/json", "[]".to_string()),
+            "http500" => (
+                "500 Internal Server Error",
+                "text/plain; charset=utf-8",
+                "server error".to_string(),
+            ),
+            "badjson" => ("200 OK", "application/json", "not-json".to_string()),
+            _ => ("200 OK", "application/json", FAKE_DISCOVER_JSON.to_string()),
+        }
+    } else if path.starts_with("/works")
+        && target.contains("mailto=test%40example.org")
+        && head
+            .to_lowercase()
+            .contains("authorization: bearer fixture-only")
+    {
+        let work = r#"{"id":"https://openalex.org/W123","doi":"https://doi.org/10.1101/1234","title":"Remote FGF Paper","cited_by_count":42,"abstract_inverted_index":{"science":[1],"Open":[0]},"authorships":[{"author":{"display_name":"Alice Example"}}]}"#;
+        let body = match path {
+            "/works" if target.contains("S4306402567") => format!(r#"{{"results":[{work}]}}"#),
+            "/works" => r#"{"results":[{"id":"https://openalex.org/W123","title":"Test"}]}"#.into(),
+            "/works/W123" | "/works/doi:10.1101/1234" => work.into(),
+            _ => "{}".into(),
+        };
+        ("200 OK", "application/json", body)
+    } else if path == "/details/biorxiv/10.1101/1234/na/json" {
+        ("200 OK", "application/json", r#"{"collection":[{"title":"First"},{"title":"Latest","authors":"A; B","version":"2","date":"2025-03-01"}]}"#.into())
+    } else if path == "/esearch.fcgi" && target.contains("sort=relevance") {
+        (
+            "200 OK",
+            "application/json",
+            r#"{"esearchresult":{"idlist":["12345678"]}}"#.into(),
+        )
+    } else if path == "/efetch.fcgi"
+        && target.contains("id=12345678")
+        && target.contains("email=test%40example.org")
+        && target.contains("tool=orx")
+    {
+        ("200 OK", "text/xml", r#"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>12345678</PMID><Article><ArticleTitle>A <i>study</i></ArticleTitle><Abstract><AbstractText Label="RESULTS">Example</AbstractText></Abstract><ArticleDate><Year>2021</Year><Month>Sep</Month></ArticleDate></Article></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="doi">10.1234/test</ArticleId></ArticleIdList></PubmedData></PubmedArticle></PubmedArticleSet>"#.into())
+    } else if path == "/abs/2601.10001.md" {
+        ("200 OK", "text/markdown", fake_paper_text("2601.10001"))
+    } else if let Some(rest) = path.strip_prefix("/overview/") {
+        let id = rest.strip_suffix(".md").unwrap_or(rest);
+        if mode == "http500" {
+            (
+                "500 Internal Server Error",
+                "text/plain; charset=utf-8",
+                "server error".to_string(),
+            )
+        } else if id.is_empty() || id.contains('/') || mode == "fallback" {
+            (
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                "not found".to_string(),
+            )
+        } else {
+            (
+                "200 OK",
+                "text/markdown; charset=utf-8",
+                fake_paper_text(id),
+            )
+        }
+    } else {
+        (
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "not found".to_string(),
+        )
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+fn fake_paper_text(id: &str) -> String {
+    format!(
+        "# Remote FGF Paper\nAlice Example, Bob Example\n2026-10-29 · 3 citations\nDOI: https://doi.org/10.9999/{id}\n\nRemote abstract about fractional Gaussian fields and correlated media.\n"
+    )
+}
+
+#[test]
+fn native_discovery_and_id_routes() {
+    let (_tmp, _, data) = fixture();
+    let server = fake_alphaxiv("fallback");
+    let lookup = |q: &str, source: &str| {
+        let out = run_env(
+            &data,
+            &["remote", q, "--source", source, "--limit", "1", "--json"],
+            &server.env(),
+        );
+        assert!(
+            out.status.success(),
+            "{q}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let rows = json(&out);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        rows[0].clone()
+    };
+    assert_eq!(
+        lookup("unicode 中文", "embedding")["snippets"][0],
+        "remote snippet"
+    );
+    assert_eq!(lookup("2601.10001", "keyword")["title"], "Remote FGF Paper");
+    assert_eq!(lookup("query", "openalex")["id"], "W123");
+    let oa = lookup("openalex:10.1101/1234", "keyword");
+    assert_eq!(oa["abstract"], "Open science");
+    assert_eq!(oa["citations"], 42);
+    assert_eq!(oa["authors"][0], "Alice Example");
+    assert_eq!(
+        lookup("query", "biorxiv")["provenance"],
+        "remote:biorxiv:10.1101/1234"
+    );
+    assert_eq!(lookup("10.1101/1234", "keyword")["title"], "Latest");
+    for (q, s) in [
+        ("query", "pubmed"),
+        ("pmid:12345678", "keyword"),
+        ("12345678", "keyword"),
+    ] {
+        let pm = lookup(q, s);
+        assert_eq!(pm["title"], "A study");
+        assert_eq!(pm["published"], "2021-09");
+        assert_eq!(pm["abstract"], "RESULTS: Example");
+        assert_eq!(pm["doi"], "10.1234/test");
+    }
+    assert!(!data.exists());
 }
 
 #[test]
 fn remote_search_is_read_only_and_labeled() {
-    let (tmp, _corpus, data) = fixture();
-    let orx = fake_orx(tmp.path());
-    let extra = vec![
-        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
-        ("FAKE_ORX_MODE", "ok".to_string()),
-    ];
+    let (_tmp, _corpus, data) = fixture();
+    let server = fake_alphaxiv("ok");
+    let extra = server.env();
     let out = run_env(
         &data,
         &["remote", "fractional Gaussian fields", "--json"],
@@ -604,37 +782,35 @@ fn remote_search_is_read_only_and_labeled() {
 
 #[test]
 fn remote_empty_and_network_failure_are_distinguished() {
-    let (tmp, _corpus, data) = fixture();
-    let orx = fake_orx(tmp.path());
-    let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
-    let out = run_env(
-        &data,
-        &["remote", "nothing"],
-        &[base.clone(), ("FAKE_ORX_MODE", "empty".into())],
-    );
+    let (_tmp, _corpus, data) = fixture();
+    let empty = fake_alphaxiv("empty");
+    let out = run_env(&data, &["remote", "nothing"], &empty.env());
     assert_eq!(out.status.code(), Some(3));
 
-    let out = run_env(
-        &data,
-        &["remote", "nothing"],
-        &[base, ("FAKE_ORX_MODE", "fail".into())],
-    );
+    let failing = fake_alphaxiv("http500");
+    let out = run_env(&data, &["remote", "nothing"], &failing.env());
     assert_eq!(out.status.code(), Some(5));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("network down"));
+    assert!(!String::from_utf8_lossy(&out.stderr).trim().is_empty());
+}
+
+#[test]
+fn remote_bad_json_fails_with_exit_5() {
+    let (_tmp, _corpus, data) = fixture();
+    let server = fake_alphaxiv("badjson");
+    let out = run_env(&data, &["remote", "nothing"], &server.env());
+    assert_eq!(out.status.code(), Some(5));
+    assert!(!String::from_utf8_lossy(&out.stderr).trim().is_empty());
 }
 
 #[test]
 fn promote_then_curate_preserves_origin_and_labels() {
     let (tmp, _corpus, data) = fixture();
-    let orx = fake_orx(tmp.path());
-    let extra = vec![
-        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
-        (
-            "PAPERLIT_CURL",
-            fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
-        ),
-        ("FAKE_ORX_MODE", "ok".to_string()),
-    ];
+    let server = fake_alphaxiv("ok");
+    let mut extra = server.env();
+    extra.push((
+        "PAPERLIT_CURL",
+        fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
+    ));
     run_ok(&data, &["init"]);
 
     let out = run_env(&data, &["promote", "alphaxiv:2610.40113", "--json"], &extra);
@@ -697,17 +873,14 @@ fn promote_then_curate_preserves_origin_and_labels() {
 #[test]
 fn promote_downloads_pdf_and_converts_abstract_only_text() {
     let (tmp, _corpus, data) = fixture();
-    let orx = fake_orx(tmp.path());
+    let server = fake_alphaxiv("ok");
     let helper = fake_pdf_helper(tmp.path());
-    let extra = vec![
-        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
-        (
-            "PAPERLIT_CURL",
-            fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
-        ),
-        ("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()),
-        ("FAKE_ORX_MODE", "ok".to_string()),
-    ];
+    let mut extra = server.env();
+    extra.push((
+        "PAPERLIT_CURL",
+        fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
+    ));
+    extra.push(("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()));
     run_ok(&data, &["init"]);
 
     let out = run_env(&data, &["promote", "alphaxiv:2610.40113", "--json"], &extra);
@@ -741,18 +914,19 @@ fn promote_downloads_pdf_and_converts_abstract_only_text() {
 #[test]
 fn promote_curate_flag_and_failure() {
     let (tmp, _corpus, data) = fixture();
-    let orx = fake_orx(tmp.path());
-    let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
     let curl = (
         "PAPERLIT_CURL",
         fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
     );
     run_ok(&data, &["init"]);
 
+    let ok = fake_alphaxiv("ok");
+    let mut ok_extra = ok.env();
+    ok_extra.push(curl.clone());
     let out = run_env(
         &data,
         &["promote", "openalex:W123", "--curate", "--json"],
-        &[base.clone(), curl.clone(), ("FAKE_ORX_MODE", "ok".into())],
+        &ok_extra,
     );
     assert!(
         out.status.success(),
@@ -763,14 +937,17 @@ fn promote_curate_flag_and_failure() {
     assert_eq!(work["status"], "curated");
     assert_eq!(work["origin"], "remote:openalex:W123");
 
+    let failing = fake_alphaxiv("http500");
+    let mut fail_extra = failing.env();
+    fail_extra.push(curl);
     let out = run_env(
         &data,
         &["promote", "alphaxiv:9999.99999", "--json"],
-        &[base, curl, ("FAKE_ORX_MODE", "fail".into())],
+        &fail_extra,
     );
     assert_eq!(out.status.code(), Some(5));
     let out = run(&data, &["find", "Remote FGF Paper", "--all"]);
-    // Only the openalex work exists; the failed promote wrote nothing.
+    // Only the promoted work exists; the failed promote wrote nothing.
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -892,18 +1069,15 @@ fn groups_are_an_organisational_layer() {
 #[test]
 fn grab_writes_a_plain_directory_and_never_the_catalog() {
     let (tmp, _corpus, data) = fixture();
-    let orx = fake_orx(tmp.path());
+    let server = fake_alphaxiv("ok");
     let helper = fake_pdf_helper(tmp.path());
     let dest = tmp.path().join("grab");
-    let extra = vec![
-        ("PAPERLIT_ORX", orx.to_string_lossy().into_owned()),
-        (
-            "PAPERLIT_CURL",
-            fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
-        ),
-        ("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()),
-        ("FAKE_ORX_MODE", "ok".to_string()),
-    ];
+    let mut extra = server.env();
+    extra.push((
+        "PAPERLIT_CURL",
+        fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
+    ));
+    extra.push(("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()));
 
     // No `init`: grab must work without a catalog.
     let out = run_env(
@@ -973,15 +1147,11 @@ fn grab_writes_a_plain_directory_and_never_the_catalog() {
 
     // Degraded path: closed-access PDF -> report.md only, no fake full text.
     let dest2 = tmp.path().join("grab-nopdf");
-    let base = ("PAPERLIT_ORX", orx.to_string_lossy().into_owned());
-    let no_pdf = vec![
-        base,
-        (
-            "PAPERLIT_CURL",
-            fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
-        ),
-        ("FAKE_ORX_MODE", "ok".to_string()),
-    ];
+    let mut no_pdf = server.env();
+    no_pdf.push((
+        "PAPERLIT_CURL",
+        fake_curl_failure(tmp.path()).to_string_lossy().into_owned(),
+    ));
     let out = run_env(
         &data,
         &[
@@ -1110,15 +1280,13 @@ fn grab_with_resume(tmp: &Path, data: &Path, dest: &Path, mode: &str) -> (PathBu
     fs::write(dir.join("paper.pdf.part"), partial).unwrap();
     let log = tmp.join(format!("curl-{mode}.log"));
     let curl = fake_curl_resume(tmp, &log, mode);
-    let extra = vec![
-        ("PAPERLIT_ORX", fake_orx(tmp).to_string_lossy().into_owned()),
-        ("PAPERLIT_CURL", curl.to_string_lossy().into_owned()),
-        (
-            "PAPERLIT_PDF2MD",
-            fake_pdf_helper(tmp).to_string_lossy().into_owned(),
-        ),
-        ("FAKE_ORX_MODE", "ok".to_string()),
-    ];
+    let server = fake_alphaxiv("ok");
+    let mut extra = server.env();
+    extra.push(("PAPERLIT_CURL", curl.to_string_lossy().into_owned()));
+    extra.push((
+        "PAPERLIT_PDF2MD",
+        fake_pdf_helper(tmp).to_string_lossy().into_owned(),
+    ));
     let out = run_env(
         data,
         &[

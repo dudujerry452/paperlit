@@ -1,8 +1,7 @@
-//! Remote retrieval via `orx` and the explicit promote/curate path.
-//!
-//! `orx` is the only component allowed to touch the network.  Remote results
-//! are read-only by default and always labelled `[REMOTE·<source>]`.
-//! `promote` is the only path that writes them into the catalog.
+//! Native read-only retrieval; only explicit promote writes to the catalog.
+mod native;
+mod pubmed;
+use native::{discover, fetch_paper};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,6 +45,10 @@ pub struct RemoteResult {
     pub abstract_text: Option<String>,
     pub snippets: Vec<String>,
     pub votes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub citations: Option<i64>,
+    #[serde(skip)]
+    pdf_url: Option<String>,
     pub provenance: String,
     pub label: String,
     #[serde(skip)]
@@ -68,36 +71,13 @@ impl RemoteResult {
             abstract_text: None,
             snippets: Vec::new(),
             votes: None,
+            citations: None,
+            pdf_url: None,
             provenance: format!("remote:{source}:{id}"),
             label,
             report: None,
         }
     }
-}
-
-fn orx_program() -> String {
-    std::env::var("PAPERLIT_ORX").unwrap_or_else(|_| "orx".to_string())
-}
-
-fn run_orx(args: &[String]) -> Result<String> {
-    let program = orx_program();
-    let output = Command::new(&program)
-        .args(args)
-        .output()
-        .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(fail(
-            5,
-            format!(
-                "{program} {} failed (exit {}): {}",
-                args.first().cloned().unwrap_or_default(),
-                output.status.code().unwrap_or(-1),
-                stderr.trim()
-            ),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
@@ -116,65 +96,13 @@ pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
     discover(&opts.strategy, query, opts.limit)
 }
 
-fn discover(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>> {
-    let strategy = match strategy {
-        "keyword" | "embedding" | "openalex" | "biorxiv" | "pubmed" => strategy,
-        other => {
-            return Err(fail(
-                2,
-                format!("unknown remote strategy {other:?}; use keyword, embedding, openalex, biorxiv, or pubmed"),
-            ))
-        }
-    };
-    let args = vec![
-        "discover".to_string(),
-        strategy.to_string(),
-        query.to_string(),
-        "--limit".to_string(),
-        limit.max(1).to_string(),
-        "--no-telemetry".to_string(),
-    ];
-    let stdout = run_orx(&args)?;
-    let json = match serde_json::from_str::<Value>(&stdout) {
-        Ok(v) => v,
-        Err(_) => {
-            let start = stdout
-                .find('[')
-                .or_else(|| stdout.find('{'))
-                .ok_or_else(|| fail(5, "orx discover returned no JSON; check `orx` output"))?;
-            serde_json::from_str(&stdout[start..])
-                .map_err(|e| fail(5, format!("parsing orx discover JSON: {e}")))?
-        }
-    };
-    let items = match json {
-        Value::Array(items) => items,
-        Value::Object(mut obj) => obj
-            .remove("results")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let mut out = Vec::new();
-    for item in items {
-        if let Some(result) = parse_discover_item(&item, strategy) {
-            out.push(result);
-        }
-    }
-    Ok(out)
-}
-
 fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {
     let id = item
         .get("id")
         .and_then(|v| v.as_str())
         .or_else(|| item.get("paperId").and_then(|v| v.as_str()))?
         .to_string();
-    let source = item
-        .get("source")
-        .and_then(|v| v.as_str())
-        .unwrap_or(strategy)
-        .to_string();
-    let mut r = RemoteResult::new(&source, &id);
+    let mut r = RemoteResult::new(strategy, &id);
     r.title = item
         .get("title")
         .and_then(|v| v.as_str())
@@ -199,7 +127,7 @@ fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {
         .get("url")
         .and_then(|v| v.as_str())
         .map(ToOwned::to_owned)
-        .or_else(|| Some(default_url(&source, &id)));
+        .or_else(|| Some(default_url(strategy, &id)));
     r.authors = item
         .get("authors")
         .and_then(|v| v.as_array())
@@ -230,26 +158,10 @@ fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {
                 .collect()
         })
         .unwrap_or_default();
-    classify_id(&mut r);
+    if is_arxiv_id(&r.id) {
+        r.arxiv_id = Some(text::normalize_arxiv(&r.id));
+    }
     Some(r)
-}
-
-fn classify_id(r: &mut RemoteResult) {
-    if let Some(doi) = crate::metadata::extract_doi(&r.id) {
-        r.doi = Some(doi);
-    }
-    if let Some(arxiv) = crate::metadata::extract_arxiv(&r.id) {
-        r.arxiv_id = Some(arxiv);
-    }
-    if r.doi.is_none() && r.arxiv_id.is_none() {
-        if r.id.chars().all(|c| c.is_ascii_digit()) && r.id.len() >= 7 {
-            r.doi = None;
-        } else if r.id.starts_with('W') && r.id[1..].chars().all(|c| c.is_ascii_digit()) {
-            // OpenAlex work id.
-        } else if r.id.contains('.') && r.id.split('.').next().is_some_and(|p| p.len() == 4) {
-            r.arxiv_id = Some(text::normalize_arxiv(&r.id));
-        }
-    }
 }
 
 fn default_url(source: &str, id: &str) -> String {
@@ -260,23 +172,6 @@ fn default_url(source: &str, id: &str) -> String {
         "pubmed" => format!("https://pubmed.ncbi.nlm.nih.gov/{id}/"),
         _ => id.to_string(),
     }
-}
-
-fn fetch_paper(source: &str, id: &str) -> Result<RemoteResult> {
-    let mut args = vec![
-        "paper".to_string(),
-        id.to_string(),
-        "--no-telemetry".to_string(),
-    ];
-    if SOURCES.contains(&source) {
-        args.push("--source".to_string());
-        args.push(source.to_string());
-    }
-    let text = run_orx(&args)?;
-    let mut r = RemoteResult::new(source, id);
-    parse_paper_text(&mut r, &text);
-    r.report = Some(text);
-    Ok(r)
 }
 
 fn parse_paper_text(r: &mut RemoteResult, text: &str) {
@@ -593,31 +488,65 @@ fn looks_like_date(s: &str) -> bool {
 
 fn parse_remote_ref(query: &str) -> Option<(Option<String>, String)> {
     let q = query.trim();
-    if let Some((prefix, rest)) = q.split_once(':') {
-        if SOURCES.contains(&prefix) {
-            return Some((Some(prefix.to_string()), rest.to_string()));
+    let (forced, mut id) = match q.split_once(':') {
+        Some((prefix, rest)) if SOURCES.contains(&prefix) => (Some(prefix), rest.trim()),
+        Some((prefix, rest)) if prefix.eq_ignore_ascii_case("arxiv") => {
+            (Some("alphaxiv"), rest.trim())
         }
-        if prefix.eq_ignore_ascii_case("arxiv") {
-            return Some((Some("alphaxiv".to_string()), rest.to_string()));
+        Some((prefix, rest)) if prefix.eq_ignore_ascii_case("pmid") => {
+            (Some("pubmed"), rest.trim())
         }
+        Some((prefix, rest)) if prefix.eq_ignore_ascii_case("doi") => (None, rest.trim()),
+        _ => (None, q),
+    };
+    if let Some(url) = id
+        .strip_prefix("https://")
+        .or_else(|| id.strip_prefix("http://"))
+    {
+        let url = url.split(['?', '#']).next()?.trim_end_matches('/');
+        let (host, path) = url.split_once('/')?;
+        id = match host.trim_start_matches("www.") {
+            "doi.org" | "openalex.org" | "pubmed.ncbi.nlm.nih.gov" => path,
+            "ncbi.nlm.nih.gov" => path.strip_prefix("pubmed/")?,
+            "biorxiv.org" => native::versionless_id(
+                path.strip_prefix("content/")?
+                    .trim_end_matches(".pdf")
+                    .trim_end_matches(".full"),
+            ),
+            "alphaxiv.org" | "arxiv.org" => path.split_once('/')?.1.trim_end_matches(".pdf"),
+            _ => return None,
+        };
     }
-    if q.starts_with("10.") && q.contains('/') {
-        return Some((None, q.to_string()));
+    if id.chars().any(|c| c.is_whitespace() || c.is_control())
+        || id.split('/').any(|s| matches!(s, "" | "." | ".."))
+    {
+        return None;
     }
-    if is_arxiv_id(q) {
-        return Some((Some("alphaxiv".to_string()), q.to_string()));
+    if let Some(source) = forced {
+        return Some((Some(source.into()), id.to_owned()));
     }
-    if q.starts_with('W') && q[1..].chars().all(|c| c.is_ascii_digit()) {
-        return Some((Some("openalex".to_string()), q.to_string()));
+    if id.starts_with("10.") && id.contains('/') {
+        return Some((None, id.to_owned()));
+    }
+    if is_arxiv_id(id) {
+        return Some((Some("alphaxiv".into()), id.to_owned()));
+    }
+    if id.len() > 1 && id.starts_with(['W', 'w']) && id[1..].bytes().all(|c| c.is_ascii_digit()) {
+        return Some((Some("openalex".into()), id.to_ascii_uppercase()));
+    }
+    if id.len() <= 9 && id.bytes().all(|b| b.is_ascii_digit()) {
+        return Some((Some("pubmed".into()), id.to_owned()));
     }
     None
 }
 
 fn is_arxiv_id(q: &str) -> bool {
-    static NEW: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re =
-        NEW.get_or_init(|| Regex::new(r"^[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?$").expect("arxiv regex"));
-    re.is_match(q)
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:[0-9]{4}\.[0-9]{4,5}|[a-zA-Z][a-zA-Z.-]*/[0-9]{7})(v[0-9]+)?$")
+            .expect("arxiv regex")
+    })
+    .is_match(q)
 }
 
 fn detect_source(id: &str) -> String {
@@ -770,34 +699,6 @@ fn curl_program() -> String {
     std::env::var("PAPERLIT_CURL").unwrap_or_else(|_| "curl".to_string())
 }
 
-fn http_get_text(url: &str) -> Result<String> {
-    let program = curl_program();
-    let output = Command::new(&program)
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "60",
-            "--user-agent",
-            HTTP_USER_AGENT,
-            url,
-        ])
-        .output()
-        .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
-    if !output.status.success() {
-        return Err(fail(
-            5,
-            format!(
-                "{program} failed for {url}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
 fn is_pdf(path: &Path) -> bool {
     fs::read(path)
         .map(|bytes| bytes.starts_with(b"%PDF") && bytes.len() > 1000)
@@ -832,6 +733,12 @@ fn download_file(url: &str, target: &Path) -> Result<()> {
     for _attempt in 1..=2u32 {
         let mut cmd = Command::new(&program);
         cmd.args([
+            "--disable",
+            "--globoff",
+            "--proto",
+            "=https,http",
+            "--proto-redir",
+            "=https,http",
             "--fail",
             "--location",
             "--silent",
@@ -856,6 +763,7 @@ fn download_file(url: &str, target: &Path) -> Result<()> {
         let output = cmd
             .arg("--output")
             .arg(&part)
+            .arg("--url")
             .arg(url)
             .output()
             .map_err(|e| fail(5, format!("failed to run {program}: {e}")))?;
@@ -916,36 +824,17 @@ fn json_pdf_url(value: &Value) -> Option<String> {
     None
 }
 
-/// Ask OpenAlex for an OA PDF URL.  OpenAlex carries the full-text link; the
-/// `orx` text output does not expose it.
-fn openalex_pdf_url(id: &str, doi: Option<&str>) -> Result<Option<String>> {
-    let key = if id.starts_with('W') && id[1..].chars().all(|c| c.is_ascii_digit()) {
-        id.to_string()
-    } else if let Some(doi) = doi {
-        format!("https://doi.org/{doi}")
-    } else {
-        return Ok(None);
-    };
-    let url = format!("https://api.openalex.org/works/{key}?mailto=paperlit");
-    let text = http_get_text(&url)?;
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|e| fail(5, format!("parsing OpenAlex response: {e}")))?;
-    Ok(json_pdf_url(&value))
-}
-
 fn resolve_pdf_urls(source: &str, id: &str, result: &RemoteResult) -> Result<Vec<String>> {
     let mut urls = Vec::new();
-    if let Some(arxiv) = &result.arxiv_id {
-        urls.push(format!("https://arxiv.org/pdf/{arxiv}.pdf"));
-    } else if matches!(source, "alphaxiv") && is_arxiv_id(id) {
-        urls.push(format!("https://arxiv.org/pdf/{id}.pdf"));
-    }
-    if source == "biorxiv" {
-        let doi = result.doi.as_deref().unwrap_or(id);
-        urls.push(format!(
-            "https://www.biorxiv.org/content/{}v1.full.pdf",
-            doi.trim()
-        ));
+    if source == "alphaxiv" {
+        if is_arxiv_id(id) {
+            urls.push(format!("https://arxiv.org/pdf/{id}.pdf"));
+        } else {
+            urls.push(format!(
+                "https://www.alphaxiv.org/abs/{}.pdf",
+                urlencoding::encode(id)
+            ));
+        }
     }
     // PLOS ONE exposes a stable printable-PDF endpoint.  OpenAlex often points
     // at a PMC landing page that blocks automated PDF fetches.
@@ -961,19 +850,15 @@ fn resolve_pdf_urls(source: &str, id: &str, result: &RemoteResult) -> Result<Vec
             urls.push(url.clone());
         }
     }
-    // OpenAlex works for DOIs and W-ids.  Do not call it when arXiv already
-    // gave us a direct PDF URL; that keeps alphaXiv promotion fast and avoids
-    // depending on OpenAlex availability.
-    let needs_openalex = source == "openalex"
-        || (urls.is_empty() && result.arxiv_id.is_none() && source != "biorxiv");
-    if needs_openalex {
-        match openalex_pdf_url(id, result.doi.as_deref()) {
-            Ok(Some(url)) => urls.push(url),
-            Ok(None) => {}
-            Err(err) => {
-                if urls.is_empty() {
-                    return Err(err);
-                }
+    if let Some(pdf) = &result.pdf_url {
+        urls.push(pdf.clone());
+    }
+    // A PubMed article may only carry a DOI. OpenAlex details already include
+    // the OA locations; never repeat that lookup for an OpenAlex result.
+    if source == "pubmed" && urls.is_empty() {
+        if let Some(doi) = &result.doi {
+            if let Some(pdf) = native::openalex_paper(doi)?.pdf_url {
+                urls.push(pdf);
             }
         }
     }
@@ -1270,9 +1155,7 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    if path.exists() {
-        // Keep a previously cached report; metadata still comes from orx.
-    } else {
+    if !path.exists() {
         write_atomic(&path, content.as_bytes())?;
     }
     let work_id = make_work_id(&conn, &result)?;
@@ -1471,6 +1354,14 @@ fn fallback_md(
 /// touches the catalog: no `work_id`, no `files`/`events`, no FTS rebuild, and
 /// no `init` requirement.
 pub fn grab(remote_id: &str, dest: Option<&Path>) -> Result<GrabResult> {
+    grab_with_warnings(remote_id, dest, |warning| eprintln!("warning: {warning}"))
+}
+
+pub(crate) fn grab_with_warnings(
+    remote_id: &str,
+    dest: Option<&Path>,
+    mut warn: impl FnMut(String),
+) -> Result<GrabResult> {
     let (source, id) = match parse_remote_ref(remote_id) {
         Some((Some(source), id)) => (source, id),
         Some((None, id)) => (detect_source(&id), id),
@@ -1499,7 +1390,7 @@ pub fn grab(remote_id: &str, dest: Option<&Path>) -> Result<GrabResult> {
     let pdf = match fetch_pdf_to(&source, &id, &result, &pdf_path) {
         Ok(path) => path,
         Err(err) => {
-            eprintln!("warning: PDF download skipped: {err}");
+            warn(format!("PDF download skipped: {err}"));
             None
         }
     };
@@ -1511,13 +1402,13 @@ pub fn grab(remote_id: &str, dest: Option<&Path>) -> Result<GrabResult> {
         match convert::convert_pdf(pdf, &md_path) {
             Ok(text) => Some(text.path),
             Err(err) => {
-                eprintln!("warning: PDF conversion skipped: {err}");
+                warn(format!("PDF conversion skipped: {err}"));
                 fallback_md(&result, abstract_only, &md_path)?
             }
         }
     } else {
         if abstract_only {
-            eprintln!("warning: no full text available; report.md holds the abstract only");
+            warn("no full text available; report.md holds the abstract only".into());
         }
         fallback_md(&result, abstract_only, &md_path)?
     };
@@ -1674,6 +1565,15 @@ We present a method.\n\
             Some((Some("alphaxiv".into()), "2212.06125".into()))
         );
         assert_eq!(parse_remote_ref("fractional gaussian fields"), None);
+        assert_eq!(parse_remote_ref("alphaxiv:.."), None);
+        assert_eq!(
+            parse_remote_ref("https://arxiv.org/pdf/hep-th/9711200v2.pdf"),
+            parse_remote_ref("alphaxiv:hep-th/9711200v2")
+        );
+        assert_eq!(
+            parse_remote_ref("https://pubmed.ncbi.nlm.nih.gov/12345678/"),
+            parse_remote_ref("pmid:12345678")
+        );
     }
 
     #[test]
