@@ -100,7 +100,7 @@ impl Service {
     }
 
     fn json(self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
-        Ok(serde_json::from_str(&self.get(path, params)?).context("invalid remote JSON")?)
+        serde_json::from_str(&self.get(path, params)?).context("invalid remote JSON")
     }
 }
 
@@ -117,30 +117,65 @@ pub(super) fn discover(strategy: &str, query: &str, limit: usize) -> Result<Vec<
 }
 
 fn search(strategy: &str, query: &str, limit: usize) -> Result<Vec<RemoteResult>> {
+    let count = limit.to_string();
     match strategy {
         "keyword" | "embedding" => {
-            let body = Service::Alpha.json(&format!("/search/v2/paper/discover/{strategy}"), &[("q",query), ("prioritize","default")])?;
-            body.as_array().context("expected alphaXiv hit array")?.iter().take(limit)
-                .map(|v| parse_discover_item(v, "alphaxiv").filter(|r| !r.title.is_empty() && !r.id.is_empty()).context("invalid alphaXiv hit")).collect()
+            let path = format!("/search/v2/paper/discover/{strategy}");
+            let body = Service::Alpha.json(&path, &[("q", query), ("prioritize", "default")])?;
+            let rows = body.as_array().context("expected alphaXiv hit array")?;
+            rows.iter()
+                .take(limit)
+                .map(|v| {
+                    parse_discover_item(v, "alphaxiv")
+                        .filter(|r| !r.title.is_empty() && !r.id.is_empty())
+                        .context("invalid alphaXiv hit")
+                })
+                .collect()
         }
         "openalex" | "biorxiv" => {
-            let count = limit.to_string();
-            let mut params = vec![("search",query), ("per_page",count.as_str()), ("select","id,doi,title,publication_date,cited_by_count,abstract_inverted_index")];
-            if strategy == "biorxiv" { params.push(("filter", "primary_location.source.id:S4306402567")); }
+            const FIELDS: &str =
+                "id,doi,title,publication_date,cited_by_count,abstract_inverted_index";
+            let mut params = vec![("search", query), ("per_page", &count), ("select", FIELDS)];
+            if strategy == "biorxiv" {
+                params.push(("filter", "primary_location.source.id:S4306402567"));
+            }
             let body = Service::OpenAlex.json("/works", &params)?;
-            body["results"].as_array().context("expected OpenAlex results")?.iter().take(limit)
-                .map(|v| openalex(v, strategy, None)).collect()
+            let rows = body["results"]
+                .as_array()
+                .context("expected OpenAlex results")?;
+            rows.iter()
+                .take(limit)
+                .map(|v| openalex(v, strategy, None))
+                .collect()
         }
         "pubmed" => {
-            let body = Service::PubMed.json("/esearch.fcgi", &[("term",query), ("retmode","json"), ("retmax",&limit.to_string()), ("sort","relevance")])?;
+            let params = [
+                ("term", query),
+                ("retmode", "json"),
+                ("retmax", &count),
+                ("sort", "relevance"),
+            ];
+            let body = Service::PubMed.json("/esearch.fcgi", &params)?;
             let result = &body["esearchresult"];
-            if let Some(err) = result["ERROR"].as_str() { bail!("PubMed: {err}"); }
-            let ids = result["idlist"].as_array().context("expected PubMed idlist")?.iter().take(limit)
-                .map(|id| id.as_str().context("invalid PMID")).collect::<Result<Vec<_>>>()?;
-            if ids.is_empty() { return Ok(vec![]); }
+            if let Some(err) = result["ERROR"].as_str() {
+                bail!("PubMed: {err}");
+            }
+            let ids = result["idlist"]
+                .as_array()
+                .context("expected PubMed idlist")?
+                .iter()
+                .take(limit)
+                .map(|id| id.as_str().context("invalid PMID"))
+                .collect::<Result<Vec<_>>>()?;
+            if ids.is_empty() {
+                return Ok(vec![]);
+            }
             pubmed_records(&ids.join(","))
         }
-        other => Err(fail(2, format!("unknown remote strategy {other:?}; use keyword, embedding, openalex, biorxiv, or pubmed"))),
+        other => {
+            let message = format!("unknown remote strategy {other:?}; use keyword, embedding, openalex, biorxiv, or pubmed");
+            Err(fail(2, message))
+        }
     }
 }
 
@@ -178,12 +213,8 @@ fn strip_doi_prefix(doi: &str) -> &str {
 }
 
 /// Rebuild abstract text from OpenAlex's `abstract_inverted_index` (token →
-/// positions). Returns `""` when the index is absent (OpenAlex omits abstracts
-/// for some works).
-fn reconstruct_abstract(index: &Option<std::collections::HashMap<String, Vec<i64>>>) -> String {
-    let Some(index) = index else {
-        return String::new();
-    };
+/// positions).
+fn reconstruct_abstract(index: &std::collections::HashMap<String, Vec<i64>>) -> String {
     let mut positioned: Vec<(i64, &str)> = Vec::new();
     for (token, positions) in index {
         for &p in positions {
@@ -270,7 +301,7 @@ fn openalex(v: &Value, source: &str, requested: Option<&str>) -> Result<RemoteRe
     r.url = string(&v["best_oa_location"], "landing_page_url").or_else(|| string(v, "id"));
     let index: Option<std::collections::HashMap<String, Vec<i64>>> =
         serde_json::from_value(v["abstract_inverted_index"].clone())?;
-    r.abstract_text = index.as_ref().map(|_| reconstruct_abstract(&index));
+    r.abstract_text = index.as_ref().map(reconstruct_abstract);
     r.finish_metadata("");
     Ok(r)
 }
@@ -312,7 +343,11 @@ fn bio_paper(id: &str) -> Result<RemoteResult> {
         .collect();
     r.published = string(row, "date");
     r.abstract_text = string(row, "abstract");
-    let version = row["version"].as_str().unwrap_or("1");
+    let version = row["version"]
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| row["version"].as_u64())
+        .unwrap_or(1);
     r.pdf_url = Some(format!(
         "https://www.biorxiv.org/content/{}v{version}.full.pdf",
         encode_path(id)

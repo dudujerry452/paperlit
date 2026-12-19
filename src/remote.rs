@@ -1025,15 +1025,21 @@ fn ensure_promoted_assets(
         .map(report_is_abstract_only)
         .unwrap_or(false);
 
-    let mut result = RemoteResult::new(source, id);
-    result.arxiv_id = work.arxiv_id.clone();
-    result.doi = work.doi.clone();
     let pdf = if has_pdf {
         work.files
             .iter()
             .find(|f| f.role == "pdf")
             .map(|f| f.path.clone())
     } else {
+        // Old reports do not store OA locations or the latest bioRxiv version.
+        let result = if matches!(source, "openalex" | "biorxiv") {
+            fetch_paper(source, id)?
+        } else {
+            let mut result = RemoteResult::new(source, id);
+            result.arxiv_id = work.arxiv_id.clone();
+            result.doi = work.doi.clone();
+            result
+        };
         match fetch_pdf(cfg, source, id, &result) {
             Ok(path) => path,
             Err(err) => {
