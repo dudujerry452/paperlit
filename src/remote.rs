@@ -1,6 +1,8 @@
 //! Native read-only retrieval; only explicit promote writes to the catalog.
 mod cnki;
 mod native;
+mod parallel;
+pub use parallel::{SourceMatch, CHOICES};
 mod pubmed;
 use native::{discover, fetch_paper};
 
@@ -54,6 +56,8 @@ pub struct RemoteResult {
     pub citations: Option<i64>,
     #[serde(skip)]
     pdf_url: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched_sources: Vec<SourceMatch>,
     pub provenance: String,
     pub label: String,
     #[serde(skip)]
@@ -61,6 +65,14 @@ pub struct RemoteResult {
 }
 
 impl RemoteResult {
+    pub(crate) fn match_labels(&self) -> String {
+        self.matched_sources
+            .iter()
+            .map(|m| format!("{}:{} ({})", m.source, m.id, m.strategy))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn new(source: &str, id: &str) -> Self {
         let label = format!("[REMOTE·{source}]");
         Self {
@@ -80,6 +92,7 @@ impl RemoteResult {
             votes: None,
             citations: None,
             pdf_url: None,
+            matched_sources: Vec::new(),
             provenance: format!("remote:{source}:{id}"),
             label,
             report: None,
@@ -87,12 +100,33 @@ impl RemoteResult {
     }
 }
 
+pub(crate) fn canonical_source(raw: &str) -> Result<String> {
+    let strategies = parallel::strategies(raw)?;
+    Ok(if raw.trim() == "all" {
+        "all".into()
+    } else {
+        strategies.join(",")
+    })
+}
+
 pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
+    remote_with_status(query, opts, |line| eprintln!("[remote] {line}"))
+}
+
+pub(crate) fn remote_with_status(
+    query: &str,
+    opts: &RemoteOptions,
+    status: impl FnMut(String),
+) -> Result<Vec<RemoteResult>> {
     let query = query.trim();
     if query.is_empty() {
         return Err(fail(2, "empty remote query"));
     }
-    if opts.strategy == "cnki" && !query.starts_with("cnki:") && cnki::journal_id(query).is_none() {
+    let strategies = parallel::strategies(&opts.strategy)?;
+    if opts.source.as_deref() == Some("cnki")
+        && !query.starts_with("cnki:")
+        && cnki::journal_id(query).is_none()
+    {
         return discover("cnki", query, opts.limit);
     }
     if let Some((source, id)) = parse_remote_ref(query) {
@@ -103,7 +137,7 @@ pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
             .unwrap_or_else(|| source.unwrap_or_else(|| detect_source(&id)));
         return Ok(vec![fetch_paper(&source, &id)?]);
     }
-    discover(&opts.strategy, query, opts.limit)
+    parallel::search(&strategies, query, opts.limit, status)
 }
 
 fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {
@@ -132,6 +166,11 @@ fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {
             .as_deref()
             .and_then(|d| d.get(0..4)?.parse().ok())
     });
+    r.doi = item
+        .get("doi")
+        .and_then(Value::as_str)
+        .map(text::normalize_doi)
+        .filter(|d| !d.is_empty());
     r.votes = item.get("votes").and_then(|v| v.as_i64());
     r.url = item
         .get("url")

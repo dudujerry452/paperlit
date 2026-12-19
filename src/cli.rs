@@ -106,13 +106,16 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Native remote search. Read-only; results are marked [REMOTE].
+    /// Search without writing the catalog, or set the default search sources.
     Remote {
-        #[arg(required = true, num_args = 1..)]
+        #[arg(required_unless_present = "default", num_args = 1..)]
         query: Vec<String>,
-        /// discover strategy: keyword, embedding, openalex, biorxiv, pubmed, cnki
-        #[arg(long, default_value = "keyword")]
-        source: String,
+        /// One strategy, a comma list, or all: keyword, embedding, openalex, biorxiv, pubmed, cnki.
+        #[arg(long)]
+        source: Option<String>,
+        /// Save sources for future searches; keyword restores the original default.
+        #[arg(long, value_name = "SOURCES", conflicts_with_all = ["query", "source", "limit"])]
+        default: Option<String>,
         #[arg(long, default_value_t = 10)]
         limit: usize,
         #[arg(long)]
@@ -612,16 +615,31 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Remote {
             query,
             source,
+            default,
             limit,
             json,
         } => {
+            if let Some(raw) = default {
+                let spec = remote::canonical_source(&raw)?;
+                crate::config::save_remote_source(&spec)?;
+                if json {
+                    println!("{}", json!({"remote_source": spec}));
+                } else {
+                    println!("remote_source = {spec}");
+                }
+                return Ok(());
+            }
+            let strategy = match &source {
+                Some(s) => s.clone(),
+                None => crate::config::remote_source()?,
+            };
             let q = query.join(" ");
             let results = remote::remote(
                 &q,
                 &RemoteOptions {
-                    strategy: source.clone(),
+                    strategy,
                     limit,
-                    source: Some(source),
+                    source,
                 },
             )?;
             if results.is_empty() {
@@ -640,6 +658,9 @@ pub fn run(cli: Cli) -> Result<()> {
                         r.title,
                         r.published.as_deref().unwrap_or("n.d.")
                     );
+                    if r.matched_sources.len() > 1 {
+                        println!("    matches: {}", r.match_labels());
+                    }
                     if let Some(doi) = &r.doi {
                         println!("    doi: {doi}");
                     }

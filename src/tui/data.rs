@@ -13,32 +13,22 @@ use crate::{
     semantic::{self, SearchOptions},
 };
 
-pub(super) const SOURCES: [&str; 6] = [
-    "keyword",
-    "embedding",
-    "openalex",
-    "biorxiv",
-    "pubmed",
-    "cnki",
-];
-
-#[derive(Clone, Copy)]
 pub(super) enum Search {
     Find,
     Semantic,
-    Remote(usize),
+    Remote(String),
 }
 
 impl Search {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Find => "精确",
             Self::Semantic => "语义",
-            Self::Remote(i) => SOURCES[i],
+            Self::Remote(source) => source,
         }
     }
 
-    pub fn run(self, cfg: &Config, q: &str) -> Result<Vec<Row>> {
+    pub fn run(self, cfg: &Config, q: &str, status: &mut Vec<String>) -> Result<Vec<Row>> {
         let hits = match self {
             Self::Find => query::find(
                 cfg,
@@ -56,16 +46,18 @@ impl Search {
                     model_dir: cfg.model_dir.clone(),
                 },
             )?,
-            Self::Remote(i) => {
+            Self::Remote(strategy) => {
                 let opts = RemoteOptions {
-                    strategy: SOURCES[i].into(),
+                    strategy,
                     limit: 30,
                     source: None,
                 };
-                return Ok(remote::remote(q, &opts)?
-                    .into_iter()
-                    .map(Row::remote)
-                    .collect());
+                return Ok(
+                    remote::remote_with_status(q, &opts, |line| status.push(line))?
+                        .into_iter()
+                        .map(Row::remote)
+                        .collect(),
+                );
             }
         };
         Ok(hits.into_iter().map(Row::hit).collect())
@@ -142,6 +134,9 @@ impl Row {
 
     fn remote(r: RemoteResult) -> Self {
         let mut parts = vec![format!("{}  未入库", r.label), r.authors.join(", ")];
+        if r.matched_sources.len() > 1 {
+            parts.push(r.match_labels());
+        }
         parts.extend(r.published);
         parts.extend(r.url);
         parts.extend(r.doi);

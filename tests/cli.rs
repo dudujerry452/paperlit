@@ -25,6 +25,7 @@ fn run_env(data: &Path, args: &[&str], extra: &[(&str, String)]) -> Output {
     let mut cmd = Command::new(bin());
     cmd.args(args)
         .env("PAPERLIT_DATA", data)
+        .env("XDG_CONFIG_HOME", data.with_extension("config"))
         .env_remove("PAPERLIT_ROOT")
         .env_remove("PAPERLIT_MODEL_DIR")
         .env_remove("PAPERLIT_PDF2MD")
@@ -835,6 +836,136 @@ fn remote_bad_json_fails_with_exit_5() {
     let out = run_env(&data, &["remote", "nothing"], &server.env());
     assert_eq!(out.status.code(), Some(5));
     assert!(!String::from_utf8_lossy(&out.stderr).trim().is_empty());
+}
+
+#[test]
+fn remote_default_is_persistent_isolated_and_overridable() {
+    let (tmp, _, data) = fixture();
+    let server = fake_alphaxiv("ok");
+    let cfg = tmp.path().join("config/paperlit/config.toml");
+    fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    let original = "# 检索偏好\npdf = ['open', '{path}']\n[[custom]]\nkey = 'x'\nlabel = 'app'\nargs = ['true']\n";
+    fs::write(&cfg, original).unwrap();
+    let mut env = server.env();
+    env.push((
+        "XDG_CONFIG_HOME",
+        tmp.path().join("config").display().to_string(),
+    ));
+    let invoke = |args: &[&str]| run_env(&data, args, &env);
+    let before = invoke(&["remote", "query", "--json"]);
+    assert_eq!(json(&before)[0]["source"], "alphaxiv");
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), original);
+    let set = invoke(&["remote", "--default", "openalex,pubmed,openalex", "--json"]);
+    assert_eq!(json(&set)["remote_source"], "openalex,pubmed");
+    let saved = fs::read_to_string(&cfg).unwrap();
+    assert!(saved.ends_with(original));
+    let both = invoke(&["remote", "query", "--json"]);
+    assert_eq!(json(&both)[0]["source"], "openalex");
+    assert_eq!(json(&both)[1]["source"], "pubmed");
+    let one = invoke(&["remote", "query", "--source", "keyword", "--json"]);
+    assert_eq!(json(&one)[0]["source"], "alphaxiv");
+    // A saved discovery preference must not redirect an explicit paper ID.
+    let id = invoke(&["remote", "pmid:12345678", "--json"]);
+    assert_eq!(json(&id)[0]["source"], "pubmed");
+    assert!(id.stderr.is_empty());
+    for bad in ["all,cnki", "keyword,,pubmed", "unknown"] {
+        assert_eq!(invoke(&["remote", "--default", bad]).status.code(), Some(2));
+    }
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), saved);
+    assert!(invoke(&["remote", "--default", "keyword"]).status.success());
+    assert_eq!(
+        fs::read_to_string(&cfg).unwrap(),
+        format!("remote_source = \"keyword\"\n{original}")
+    );
+    assert!(!data.exists());
+}
+
+#[test]
+fn parallel_search_keeps_successes_and_reports_failures() {
+    let (tmp, _, data) = fixture();
+    let server = fake_alphaxiv("http500");
+    let mut env = server.env();
+    // Do not launch Chromium or use the real network for --source all.
+    env.push((
+        "PAPERLIT_CNKI_PYTHON",
+        tmp.path().join("missing").display().to_string(),
+    ));
+    let out = run_env(
+        &data,
+        &["remote", "query", "--source", "all", "--json"],
+        &env,
+    );
+    assert!(out.status.success());
+    let rows = json(&out);
+    let providers: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(providers, ["openalex", "biorxiv", "pubmed"]);
+    let status = String::from_utf8(out.stderr).unwrap();
+    assert!(status.contains("keyword: failed") && status.contains("cnki: failed"));
+    assert!(status.contains("pubmed: 1 hits"));
+    assert!(!status.contains("embedding:"));
+    let failed = run_env(
+        &data,
+        &["remote", "query", "--source", "keyword,embedding"],
+        &env,
+    );
+    assert_eq!(failed.status.code(), Some(5));
+    let empty = fake_alphaxiv("empty");
+    let out = run_env(
+        &data,
+        &["remote", "query", "--source", "keyword,embedding"],
+        &empty.env(),
+    );
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!data.exists());
+}
+
+#[test]
+fn parallel_requests_overlap_and_retain_late_matches_at_limit() {
+    // Don't answer either request until BOTH connections exist. Serial code would time out.
+    let (_, _, data) = fixture();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let serving = thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut clients = Vec::new();
+        while clients.len() < 2 && start.elapsed() < Duration::from_secs(5) {
+            match listener.accept() {
+                Ok((s, _)) => clients.push(s),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert_eq!(clients.len(), 2);
+        for stream in clients.into_iter().rev() {
+            serve_alphaxiv(stream, "ok");
+        }
+    });
+    let out = run_env(
+        &data,
+        &[
+            "remote",
+            "query",
+            "--source",
+            "keyword,embedding",
+            "--limit",
+            "1",
+            "--json",
+        ],
+        &[("ALPHAXIV_API_URL", format!("http://{addr}"))],
+    );
+    serving.join().unwrap();
+    let rows = json(&out);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["matched_sources"][0]["strategy"], "keyword");
+    assert_eq!(rows[0]["matched_sources"][1]["strategy"], "embedding");
 }
 
 #[test]

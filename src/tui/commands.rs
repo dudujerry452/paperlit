@@ -1,8 +1,7 @@
 use std::collections::HashSet;
-use std::env;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
@@ -18,6 +17,7 @@ fn default_open() -> Vec<String> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Commands {
+    pub remote_source: Option<String>,
     #[serde(default = "default_open")]
     pub pdf: Vec<String>,
     #[serde(default = "default_open")]
@@ -37,6 +37,7 @@ pub(super) struct Custom {
 impl Default for Commands {
     fn default() -> Self {
         Self {
+            remote_source: None,
             pdf: default_open(),
             md: default_open(),
             custom: Vec::new(),
@@ -44,19 +45,9 @@ impl Default for Commands {
     }
 }
 
-fn config_path() -> Result<PathBuf> {
-    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(xdg).join("paperlit/config.toml"));
-    }
-    let home = env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .context("neither XDG_CONFIG_HOME nor HOME is set")?;
-    Ok(PathBuf::from(home).join(".config/paperlit/config.toml"))
-}
-
 impl Commands {
     pub fn load() -> Result<Self> {
-        let path = config_path()?;
+        let path = crate::config::config_path()?;
         let p = path.display();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,

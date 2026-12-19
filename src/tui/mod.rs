@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use commands::Commands;
-use data::{Row, Search, SHELVES, SOURCES};
+use data::{Row, Search, SHELVES};
 use ratatui::{
     crossterm::{
         event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers},
@@ -42,7 +42,7 @@ enum Overlay {
     Membership(usize),
 }
 enum Done {
-    Results(String, Vec<Row>),
+    Results(String, Vec<Row>, Vec<String>),
     Grab(Box<GrabResult>, Vec<String>),
 }
 struct Job {
@@ -152,8 +152,12 @@ impl App {
         }
         self.job = None;
         match message.context("后台任务中断")?? {
-            Done::Results(title, rows) => {
-                self.status = format!("{} 条结果 · Esc 返回文献库", rows.len());
+            Done::Results(title, rows, statuses) => {
+                self.status = format!(
+                    "{} 条结果 · Esc 返回文献库  {}",
+                    rows.len(),
+                    statuses.join(" · ")
+                );
                 self.rows = rows;
                 self.results = Some(title);
                 self.focus = Panel::Papers;
@@ -251,17 +255,21 @@ impl App {
                         q.pop();
                     }
                     Key::Tab => {
-                        if let Search::Remote(i) = mode {
-                            mode = Search::Remote((i + 1) % SOURCES.len())
+                        if let Search::Remote(ref mut strategy) = mode {
+                            let i = remote::CHOICES
+                                .iter()
+                                .position(|&s| s == strategy)
+                                .map_or(0, |i| (i + 1) % remote::CHOICES.len());
+                            *strategy = remote::CHOICES[i].into();
                         }
                     }
                     Key::Enter if !q.trim().is_empty() => {
                         let cfg = self.cfg.clone();
                         return self.start(false, move || {
-                            Ok(Done::Results(
-                                format!("{} · {q}", mode.label()),
-                                mode.run(&cfg, q.trim())?,
-                            ))
+                            let mut statuses = Vec::new();
+                            let title = format!("{} · {q}", mode.label());
+                            let rows = mode.run(&cfg, q.trim(), &mut statuses)?;
+                            Ok(Done::Results(title, rows, statuses))
                         });
                     }
                     _ => {}
@@ -329,7 +337,12 @@ impl App {
                 ensure!(self.job.is_none(), "任务进行中");
                 let mode = match c {
                     's' => Search::Semantic,
-                    'r' => Search::Remote(0),
+                    'r' => Search::Remote(
+                        self.commands
+                            .remote_source
+                            .clone()
+                            .unwrap_or_else(|| "keyword".into()),
+                    ),
                     _ => Search::Find,
                 };
                 self.overlay = Some(Overlay::Input(mode, String::new()));
