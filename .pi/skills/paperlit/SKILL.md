@@ -20,7 +20,7 @@ fi
 ```
 
 - `find` / `read` / `get` / `remote` / `grab` / `promote` / `curate` / `group` 可直接用 `$PL`。
-- `grab` 需要 `orx`（取元数据、找 PDF），但不需要 catalog。
+- 开发版的 `remote` / `grab` / `promote` 原生请求各来源，无需 `orx`；PDF 用 `curl` 续传，`grab` 无需 catalog。
 - `search` / `reindex --semantic` 需要 ONNX Runtime：
   - Nix 安装版直接运行 `"$PL" search ...`（wrapper 已设置 `ORT_DYLIB_PATH`）。
   - 开发版若提示 `ORT_DYLIB_PATH`，用：
@@ -95,7 +95,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 "$PL" remote "<query>" --json
 ```
 
-- 结果必须带 `[REMOTE·<source>]`，例如 `[REMOTE·alphaxiv]`。
+- 结果必须带 `[REMOTE·<source>]`，例如 `[REMOTE·alphaxiv]`。`keyword` 和 `embedding` 是查询策略，不是来源；后续用返回的 `source:id`，例如 `alphaxiv:2610.40113`。
 - 绝不能把远端结果说成本地精选。
 - 退出码 `3`：远端无结果；`5`：网络/请求失败。两者必须区分。
 - 远端结果默认只读，不写入 catalog。

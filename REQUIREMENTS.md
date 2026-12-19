@@ -27,10 +27,11 @@
 
 1. **精确搜索**：标题/作者/别名/DOI/arXiv/文件名，本地、确定性。
 2. **语义查询**：按意思搜索本地全文/笔记，支持中文 query 命中英文文献。
-3. **远端搜索**：由 `orx` 执行；`paperlit` 只负责调用、解析、标记来源。
+3. **远端搜索**：Rust 原生请求 alphaXiv、OpenAlex、bioRxiv、PubMed，沿用 OpenResearch 的配置与 `source:id`。
 4. **临时抓取**：`grab` 复用 promote 的抓取/转换回退链，把远端 PDF + Markdown 落到一个普通目录（默认 `/tmp/paperlit-grab`），不写 catalog。
 5. **论文分组**：组名 + description；把 work 加入/移出组，只是组织层。
-6. **agent skill**：把“本地优先、远端标注、禁止自动 promote”写成契约。
+6. **终端界面**：`paperlit tui` 共享 CLI 业务逻辑，面板浏览、后台检索、临时抓取、配置外部命令。
+7. **agent skill**：把“本地优先、远端标注、禁止自动 promote”写成契约。
 
 ### 2.2 支撑能力
 
@@ -44,7 +45,7 @@
 
 ### 2.3 非目标
 
-- 不实现远端检索本身（orx 的职责）。
+- 不依赖 orx 可执行文件，不移植其账户、遥测或实验管理。
 - 不是 PDF 阅读器/编辑器、Zotero 替代品、聊天应用。
 - 不做云同步、多用户、权限系统。
 - 不自动把远端结果入库；promote 必须显式。
@@ -175,22 +176,22 @@
 ### FR-GRAB：临时抓取
 
 - **FR-GRAB-1** `grab <remote-id> [--dest <dir>] [--json]`；输入与 `promote` 相同（`source:id`/DOI/arXiv/OpenAlex `W…`/PMID），不接受自然语言检索词。
-- **FR-GRAB-2** 复用 promote 的抓取链与回退：`orx paper` → PDF URL 解析/下载 → 远端文本仅摘要时 PDF→Markdown；失败只 warning 不阻断。
+- **FR-GRAB-2** 复用 promote 的抓取链与回退：原生获取题录或全文 → PDF URL 解析/下载 → 远端文本仅摘要时 PDF→Markdown；失败只 warning 不阻断。
 - **FR-GRAB-3** 输出目录默认 `$PAPERLIT_GRAB_DIR`，否则 `/tmp/paperlit-grab/<source>/<id>/`，包含 `report.md`、`paper.pdf`（若有）、`paper.md`（若有）。
 - **FR-GRAB-4** 不写 catalog：不建 `work_id`、不写 `works/files/events`、不重建 FTS/语义索引；不需要 `init`。
 - **FR-GRAB-5** 输出保留 `source`/`id`/`origin` 与 `[REMOTE·<source>]` 语义，并标明“未入库”。
 - **FR-GRAB-6** 已存在的 `paper.pdf`/`paper.md`/`report.md` 直接复用，不重复下载/转换。
 
-### FR-REMOTE：远端检索（由 orx 执行）
+### FR-REMOTE：原生远端检索
 
-- **FR-REMOTE-1** 包装 `orx discover` / `orx paper`，解析 JSON/文本结果。
+- **FR-REMOTE-1** 按策略请求搜索接口，或按 `source:id`、DOI、arXiv、OpenAlex W 编号、PMID 请求详情。
 - **FR-REMOTE-2** 远端结果默认只读，不写 catalog；`promote` 时才落盘到 `remote/`。
-- **FR-REMOTE-3** 远端元数据/文本由 `orx` 获取；`promote` 可用 `curl` 下载 PDF。本地 `find/search/get` 必须离线可用。
+- **FR-REMOTE-3** 原生解析 JSON、Markdown 和 PubMed XML；`grab`、`promote` 用 `curl` 下载 PDF。本地 `find/search/get` 必须离线可用。
   - 下载写 `<pdf>.part`，失败保留并用 `curl -C -` 续传；服务器不支持 range（curl 33）时重试一次从头下载。
   - `--max-time` 默认 3600s，另用 `--speed-limit 1024 --speed-time 120` 中止真正停顿的传输；`PAPERLIT_CURL_MAX_TIME` 可覆盖。
 - **FR-REMOTE-4** 远端结果必须保留 `source`、`id`、标题、时间等元数据。
 - **FR-REMOTE-5** 网络失败要区分“无结果”和“请求失败”。
-- **FR-REMOTE-6** `paperlit` 不实现远端检索算法。
+- **FR-REMOTE-6** 保留 `OPENALEX_MAILTO`、`OPENALEX_API_KEY`、`NCBI_EMAIL`、各来源服务地址覆盖；密钥不进入命令行和结果。
 - **FR-REMOTE-7** 标题抽取只在 header 区域找标题：跳过 `arXiv preprint`、期刊头、`GitHub:`/URL 行，拼接换行的标题，且不采用正文里的 `# ` 图注。
 
 ### FR-MODEL：模型分发与管理
@@ -216,6 +217,12 @@
 - **FR-MODEL-10** 不把模型放进 git。
 - **FR-MODEL-11** 禁止 llama.cpp/GGUF；禁止构建期模型转换。
 - **FR-MODEL-12** 固定模型来源：`Xenova/multilingual-e5-base` 的 `onnx/model_fp16.onnx` + `tokenizer.json`。
+
+### FR-TUI：交互终端
+
+- **FR-TUI-1** `paperlit tui` 提供文献库/分组、文献、详情和附件面板。启动不联网，不自动入库。
+- **FR-TUI-2** 焦点和弹窗决定按键语义；支持本地精确/语义、显式远端检索、临时抓取、已有分组成员管理。
+- **FR-TUI-3** 默认 `open` 打开 PDF、Markdown，支持 TOML 配置分类型命令和自定义快捷命令。参数逐个传递，不拼接 shell 字符串。
 
 ### FR-CLI：命令行与机器接口
 
@@ -244,7 +251,7 @@ paperlit model-info [--json]
 paperlit version
 ```
 
-- **FR-CLI-1** 所有命令支持 `--json`。
+- **FR-CLI-1** 除交互式 `tui` 外，所有命令支持 `--json`。
 - **FR-CLI-2** 退出码：`0` 成功；`1` 通用；`2` 用法；`3` 未找到；`4` 索引/模型不可用；`5` 远端/网络。
 - **FR-CLI-3** 结果 JSON 至少含 `work_id`、`title`、`source`、`status`、`origin`、`paths`、`score`、`match_reason`、`snippet`、`coverage`。
 - **FR-CLI-4** 默认人类可读；`--json` 用于程序。

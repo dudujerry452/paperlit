@@ -4,7 +4,7 @@
 
 - **M1**：catalog + 精确查询
 - **M3**：PDF→Markdown + 分块 + ONNX 语义检索
-- **M4**：远端检索（orx）+ promote/curate + 来源审计
+- **M4**：原生远端检索（无需 orx）+ promote/curate + 来源审计
 - **M5**：`paperlit` skill + 项目级 local-first 契约
 - 热路径：`paperlit read "<query>" --path`
 
@@ -64,9 +64,41 @@ cargo fmt --check
 
 `pdf/gptex/*.md` 这类“PDF 旁边的派生 md”不计入 `md/`，由 M3 转换流程生成。
 
+## 终端界面
+
+在仓库内运行 `cargo build --locked`，再运行 `bin/paperlit tui`。如果系统安装版尚未更新，请用仓库入口。开发环境提供 ONNX Runtime 和 PDF 转换依赖；语义检索还需已有索引和模型（`PAPERLIT_MODEL_DIR`）。
+
+| 按键 | 操作 |
+|---|---|
+| `1`–`4`、`Tab`、`h/l` | 切换文献库与分组、文献、详情、附件；窄屏自动折叠 |
+| `j/k`、方向键、PgUp/PgDn | 移动或滚动；Enter 选库、查看附件、打开 |
+| `/`、`s` | 本地精确、语义搜索（仅精选库） |
+| `r` | 远端查询或输入 `source:id`；输入框内 Tab 循环切换策略 |
+| `g` | 临时抓取远端条目，附件就绪后可打开，不入库 |
+| `o`、`p`、`m` | 打开选中附件、首个 PDF、首个 Markdown（全文优先，再笔记、报告） |
+| `a` | 选择已有分组，Enter 加入或移出当前文献 |
+| `?`、`Esc`、`R`、`q` | 帮助、关闭弹窗或返回、刷新文献库、退出 |
+
+搜索期间可按 Esc 丢弃结果。抓取期间仍可浏览当前列表，为避免留下后台下载进程，需等抓取结束后再切库或退出。
+
+配置文件：`$XDG_CONFIG_HOME/paperlit/config.toml`，默认 `~/.config/paperlit/config.toml`。无需配置时 PDF 和 Markdown 都执行 `open <路径>`。命令须是 PATH 上的可执行文件或明确路径，不读取 shell 别名。Linux 没有 `open` 时可这样配置：
+
+```toml
+pdf = ["xdg-open", "{path}"]
+md = ["xdg-open", "{path}"]
+
+[[custom]]
+key = "e"
+label = "编辑选中附件"
+args = ["nvim", "--", "{path}"]
+```
+
+`{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。命令运行期间让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。
+
 ## 命令
 
 ```text
+paperlit tui
 paperlit init [--json]
 paperlit ingest [PATH] [--dry-run] [--no-convert] [--write-md] [--json]
 
@@ -172,13 +204,14 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 
 ## 远端、来源与 promote
 
-- 远端元数据/文本由 `orx` 获取；`paperlit remote` 只调用 `orx discover` / `orx paper` 并解析结果。PDF 下载由 `promote` 用 `curl` 完成。
-- 查询型输入走 `orx discover <strategy>`；DOI / arXiv / OpenAlex / PMID 型输入走 `orx paper`。
+- 移植自 [OpenResearch v0.2.27](https://github.com/alphaXiv/OpenResearch/tree/9a2949cfe2b7e9336169fcf6ab0c1ba6d4bc24a3) 的文献客户端（[MIT](LICENSE-OpenResearch)）。元数据由 Rust 直接请求，`grab` / `promote` 保留 curl 下载和本地 PDF 转换，不要求安装或登录 orx。
+- `keyword` / `embedding` 查询 alphaXiv；`openalex` 和 `biorxiv` 查询 OpenAlex，后者限制来源为 `S4306402567`；`pubmed` 按相关性查 PMID，再批量解析 XML。用返回的 `source:id` 取详情；alphaXiv 报告 404 时回退到全文，bioRxiv 取最新版。
+- 沿用 `OPENALEX_MAILTO`、`OPENALEX_API_KEY`（仅向 OpenAlex 发送 Bearer 头）、`NCBI_EMAIL`。服务地址可用 `ALPHAXIV_API_URL`、`ALPHAXIV_WEB_URL`、`OPENALEX_API_URL`、`BIORXIV_API_URL`、`PUBMED_API_URL` 覆盖。仅将地址指向可信服务。
 - `remote` **只读**：不建数据目录、不写 catalog。结果强制带 `[REMOTE·<source>]`。
 - 网络/命令失败退出码 `5`；空结果退出码 `3`。
 - `promote <remote-id>` 是唯一入库通道：
-  - 拉取 `orx paper`，写入 `$PAPERLIT_DATA/remote/<source>/<id>.md`
-  - 尝试下载 PDF：arXiv/alphaXiv 走 `arxiv.org/pdf`，OpenAlex/DOI 走
+  - 拉取远端详情，写入 `$PAPERLIT_DATA/remote/<source>/<id>.md`
+  - 尝试下载 PDF：arXiv 走 `arxiv.org/pdf`，alphaXiv 独有条目走其 `.pdf` 地址，OpenAlex/DOI 走
     OpenAlex OA 链接，PLOS ONE 走 printable 端点；保存到
     `$PAPERLIT_DATA/remote/<source>/<id>.pdf`
   - 如果远端英文文本只有题录 + 摘要，则用已下载 PDF 走 MarkItDown
@@ -197,7 +230,7 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
 - `promote --curate` / `curate <work_id>` 显式转 `curated`；`origin` 保留。
 - `find`/`search` 默认只查 `curated`；`find --all` 才包含 remote-cache/stub。
 - 标签：`[REMOTE·alphaxiv]`、`[LOCAL·promoted]`、`[LOCAL·curated]`、`[LOCAL·note]`。
-- 测试可用 `PAPERLIT_ORX=<fake-script>` 注入离线 orx。
+- `cargo test --locked` 在回环地址模拟四个来源；`python3 tests/tui_smoke.py` 另用独立 tmux 会话和模拟 `open` 检查终端交互，不需要图形环境。
 
 ## grab：抓到临时目录，不入库
 
@@ -274,7 +307,7 @@ paperlit search "one-point" --mode semantic            # 强制向量
 paperlit search "fractional Gaussian fields spatially correlated media"  # Guo top-1
 paperlit search "相关介质的分数高斯场"                # Guo 在默认 limit 20 内（rank 13）
 
-# 远端（真实 orx）
+# 远端（原生客户端）
 paperlit remote "fractional Gaussian fields" --limit 2
 paperlit promote alphaxiv:2610.40113
 paperlit find "Non-Gaussian transport" --all          # [REMOTE·alphaxiv]

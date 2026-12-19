@@ -15,7 +15,7 @@
 
 1. **精确查询**：标题/作者/别名/DOI/arXiv/文件名，本地、确定性。
 2. **语义查询**：按意思搜本地全文与笔记，中文 query 能命中英文文献。
-3. **远端检索**：只由 `orx` 执行；`paperlit` 只调用、解析、标记 `[REMOTE]`。
+3. **远端检索**：由 `paperlit` 原生请求四个来源，标记 `[REMOTE]`，无需 `orx`。
 4. **资产与来源管理**：`work_id` 统一 PDF/文本/笔记；区分 `curated` 与 `remote-cache`；显式 `promote`。
 
 最终还要提供一个 `paperlit` skill，强制 agent 本地优先。
@@ -42,10 +42,11 @@
   - 真实语料：25 PDF / 17 md → 26 works、51 files、1800 chunks、coverage 25/26。
 - M4 远端/来源/promote/curate：**完成**。
   - `remote` 只读、`[REMOTE]` 标签；`promote`/`curate` 写 events，origin 不变。
-  - 真实 orx 验证通过；离线 fake-orx 集成测试覆盖失败/空结果。
+  - 已移植 OpenResearch v0.2.27，离线 HTTP 测试覆盖四个来源及失败/空结果。
 - M5 skill + orx/pi 集成：**完成**。
   - `.pi/skills/paperlit/SKILL.md`、`AGENTS.md`、`bin/paperlit`。
   - 已通过 `orx skills add` 注册；pi 可在 `~/paperlit` 下自动发现。
+- `bin/paperlit tui`：终端界面与 CLI 共用 Rust 后端。配置和快捷键见 `README.md`。`python3 tests/tui_smoke.py` 用隔离的 tmux、HTTP 和 open 替身验证交互。
 - M6 flake package / model 分发：部分（devShell 已有）。
 
 ## 你现在要做的是 M6
