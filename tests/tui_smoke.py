@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.startswith('/search/v2/paper/discover/embedding?'):
+        if self.path.startswith(('/search/v2/paper/discover/embedding?', '/search/v2/paper/discover/keyword?')):
             body = json.dumps([{'paperId': '2401.12345', 'title': 'Fixture search result'}])
         elif self.path == '/overview/2401.12345.md':
             body = '# Fixture search result\n\nShort abstract only.'
@@ -45,6 +45,7 @@ def run(root, url):
     cfg = root/'paperlit/config.toml'
     cfg.parent.mkdir()
     cfg.write_text('[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
+    sp.run([exe, 'remote', '--default', 'keyword,embedding'], env=env, check=True)
     (root/'open').write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$PAPERLIT_DATA/log"\n')
     (root/'open').chmod(0o755)
 
@@ -73,8 +74,13 @@ def run(root, url):
         expect('本地精确搜索', '/')
         expect('精确 · test1', 'test1', 'Enter')
         expect('已执行 open', 'x')
-        expect('embedding', 'r', 'Tab')
-        print(expect('Fixture search result', 'demo', 'Enter'))
+        expect('keyword,embedding', 'r')
+        screen = expect('Fixture search result', 'demo', 'Enter')
+        assert '1 条结果' in screen and 'keyword:' in screen and 'embedding:' in screen, screen
+        expect('远端 · keyword ·', 'r', 'Tab')
+        expect('远端 · embedding ·', 'Tab')
+        # Wait for completion, not the identical title left over from the first query.
+        print(expect('embedding · second', 'second', 'Enter'))
         expect('report.md', 'g')
         expect('已执行 open', 'Enter')
         log = (root/'log').read_text().splitlines()
