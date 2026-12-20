@@ -1,5 +1,6 @@
 """Offline PDFium glyph extraction. Page coordinates are in points from the top left."""
 import ctypes as ct
+import math
 import pypdfium2 as pdf
 import pypdfium2.raw as raw
 
@@ -7,6 +8,8 @@ def extract(page):
     w,h = page.get_size()
     text = page.get_textpage()
     chars=[]
+    matrix=raw.FS_MATRIX()
+    scaled=0
     space=False
     ox,oy=ct.c_double(),ct.c_double()
     font=ct.create_string_buffer(180)
@@ -26,6 +29,12 @@ def extract(page):
         raw.FPDFText_GetFontInfo(text,i,font,180,None)
         face=font.value.decode(errors='replace').split('+')[-1]
         size=raw.FPDFText_GetFontSize(text,i)
+        # Some publishers put all font sizes into the text matrix (Tf=1).
+        if size == 1 and raw.FPDFText_GetMatrix(text,i,matrix):
+            height=math.hypot(matrix.c, matrix.d)
+            if height>3:
+                size=height
+                scaled+=1
         chars.append([ch,*[round(v,2) for v in (l,h-t,r,h-b,h-oy.value,size)],face,space])
         space=False
     bars=[]
@@ -34,4 +43,4 @@ def extract(page):
         if t-b<1.35 and 2.6<r-l<w*.72:
             bars.append([round(l,2),round(r,2),round(h-(t+b)/2,2)])
     text.close()
-    return dict(w=w,h=h,chars=chars,bars=bars)
+    return dict(w=w,h=h,chars=chars,bars=bars,scaled=scaled>len(chars)/2)

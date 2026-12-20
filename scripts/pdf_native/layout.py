@@ -32,10 +32,29 @@ def string(row,normalize=False):
     if normalize: text=lexical(text)
     return clean(text).strip()
 
-def split_page(g,w,body):
+def split_page(g,w,body,scaled=False):
     mid=w/2
     rows=buckets([c for c in g if c.size>=body*.89],1.6)
     # Infer a gutter from many baselines, not just the title or a wide caption.
+    if scaled:
+        # Mirrored print margins can move a narrow gutter left of page center.
+        # Locate the empty strip just before repeated right-column starts.
+        candidates=[]
+        for row in rows:
+            if len(row)<24:continue
+            right=next((c for c in row if c.l>mid-2),None)
+            if right and right.l<mid+body*3 and not any(right.l-body<c.l<right.l for c in row):
+                candidates.append((round(right.l),right.y))
+        if candidates:
+            start,hits=Counter(x for x,_ in candidates).most_common(1)[0]
+            if hits>=6:
+                mid=start-body*.72
+                first=min(y for x,y in candidates if abs(x-start)<2)
+                cut=first-body*.65 if first>body*10 and any(
+                    abs(c.l-mid)<5 and c.y<first-body for c in g) else 0
+                return [(0,w,[c for c in g if c.y<cut]),
+                        (0,mid,[c for c in g if c.y>=cut and c.l<mid]),
+                        (mid,w,[c for c in g if c.y>=cut and c.l>=mid])]
     both=[r for r in rows if len(r)>25 and r[0].l<mid-45 and r[-1].r>mid+45]
     wide=lambda r:any(mid-5<c.l<mid+5 for c in r)
     # Require repeated right-column starts: sparse centered display math is not a gutter.
@@ -197,7 +216,7 @@ def parse(data,illustrations=None):
         g=[c for c in g if c.y>.089*h or c.size>=body*1.25]
     blocks=[]
     formulas=[]
-    for left,right,part in split_page(g,w,body):
+    for left,right,part in split_page(g,w,body,data.get('scaled',False)):
         if not part:continue
         if illustrations is not None and not cn:
             for row in buckets(part,1.5):
