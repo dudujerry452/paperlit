@@ -10,6 +10,7 @@ use crate::{
     remote::{self, GrabResult},
 };
 use anyhow::{ensure, Context, Result};
+pub(crate) use commands::launch;
 use commands::Commands;
 use data::{Row, Search, SHELVES};
 use ratatui::{
@@ -47,6 +48,8 @@ enum Done {
 }
 struct Job {
     rx: Receiver<Result<Done>>,
+    // Closing the last writer cancels every source, including on refresh or quit.
+    _keep_alive: io::PipeWriter,
     grabbing: bool,
 }
 
@@ -105,7 +108,7 @@ impl App {
     fn browse(&mut self, shelf: usize) -> Result<()> {
         if let Some(job) = &self.job {
             ensure!(!job.grabbing, "等待抓取完成后再切换文献库");
-            self.job = None; // Dropping the receiver discards superseded query results.
+            self.job = None;
         }
         let rows = data::browse(&self.cfg, shelf, &self.groups)?;
         self.results = None;
@@ -131,16 +134,21 @@ impl App {
     fn start(
         &mut self,
         grabbing: bool,
-        f: impl FnOnce() -> Result<Done> + Send + 'static,
+        f: impl FnOnce(io::PipeReader) -> Result<Done> + Send + 'static,
     ) -> Result<()> {
         ensure!(self.job.is_none(), "任务进行中");
         let (tx, rx) = mpsc::channel();
+        let (cancel, keep_alive) = io::pipe()?;
         std::thread::Builder::new()
             .name("paperlit-worker".into())
             .spawn(move || {
-                let _ = tx.send(f());
+                let _ = tx.send(f(cancel));
             })?;
-        self.job = Some(Job { rx, grabbing });
+        self.job = Some(Job {
+            rx,
+            grabbing,
+            _keep_alive: keep_alive,
+        });
         Ok(())
     }
 
@@ -152,7 +160,8 @@ impl App {
         }
         self.job = None;
         match message.context("后台任务中断")?? {
-            Done::Results(title, rows, statuses) => {
+            Done::Results(title, rows, mut statuses) => {
+                statuses.sort_by_key(|s| !s.contains("timeout"));
                 self.status = format!(
                     "{} 条结果 · Esc 返回文献库  {}",
                     rows.len(),
@@ -182,14 +191,14 @@ impl App {
         let row = self.current().context("请选择远端结果")?;
         ensure!(row.remote, "仅可抓取远端结果 · r 远端搜索");
         let id = row.id.clone();
-        self.start(true, move || {
+        self.start(true, move |_| {
             let mut warnings = vec![];
             let grab = remote::grab_with_warnings(&id, None, |msg| warnings.push(msg))?;
             Ok(Done::Grab(Box::new(grab), warnings))
         })
     }
 
-    fn command(&self, key: char) -> Result<Command> {
+    fn command(&self, key: char) -> Result<Action> {
         let row = self.current().context("请先选择一篇文献")?;
         let file = match key {
             'p' => row.files.iter().find(|(role, _)| role == "pdf"),
@@ -216,7 +225,13 @@ impl App {
                     .args
             }
         };
-        commands::prepare(args, file.map(|(_, p)| p.as_path()), &row.id, &row.title)
+        let cmd = commands::prepare(args, file.map(|(_, p)| p.as_path()), &row.id, &row.title)?;
+        let desktop = matches!(key, 'o' | 'p' | 'm') && commands::desktop_opener(&cmd);
+        Ok(if desktop {
+            Action::Launch(cmd)
+        } else {
+            Action::Run(cmd)
+        })
     }
 
     fn move_by(&mut self, delta: isize) -> Result<()> {
@@ -265,10 +280,10 @@ impl App {
                     }
                     Key::Enter if !q.trim().is_empty() => {
                         let cfg = self.cfg.clone();
-                        return self.start(false, move || {
+                        return self.start(false, move |cancel| {
                             let mut statuses = Vec::new();
                             let title = format!("{} · {q}", mode.label());
-                            let rows = mode.run(&cfg, q.trim(), &mut statuses)?;
+                            let rows = mode.run(&cfg, q.trim(), &cancel, &mut statuses)?;
                             Ok(Done::Results(title, rows, statuses))
                         });
                     }
@@ -331,7 +346,7 @@ impl App {
                     self.focus = Panel::Papers;
                 }
                 Panel::Papers | Panel::Details => self.focus = Panel::Files,
-                Panel::Files => return Ok(Action::Run(self.command('o')?)),
+                Panel::Files => return self.command('o'),
             },
             Key::Char(c @ ('/' | 'f' | 's' | 'r')) => {
                 ensure!(self.job.is_none(), "任务进行中");
@@ -364,6 +379,7 @@ impl App {
             Key::Esc => {
                 if self.job.as_ref().is_some_and(|j| !j.grabbing) {
                     self.job = None;
+                    self.status = "已取消搜索".into();
                 } else if self.results.is_some() {
                     self.browse(self.shelf)?;
                 }
@@ -373,7 +389,7 @@ impl App {
                 if matches!(c, 'o' | 'p' | 'm')
                     || self.commands.custom.iter().any(|cmd| cmd.key == c) =>
             {
-                return Ok(Action::Run(self.command(c)?))
+                return self.command(c)
             }
             _ => {}
         }
@@ -385,6 +401,7 @@ enum Action {
     Stay,
     Quit,
     Run(Command),
+    Launch(Command),
 }
 
 pub(crate) fn run(cfg: Config) -> Result<()> {
@@ -427,6 +444,13 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             Ok(Action::Quit) => break,
             Ok(Action::Stay) => {}
             Err(e) => app.status = format!("错误 · {e:#}"),
+            Ok(Action::Launch(cmd)) => {
+                let name = cmd.get_program().to_string_lossy();
+                app.status = match commands::detach(&cmd) {
+                    Ok(()) => format!("已执行 {name}"),
+                    Err(e) => format!("错误 · {name}: {e}"),
+                };
+            }
             Ok(Action::Run(mut cmd)) => {
                 // Give interactive commands (e.g. a terminal editor) the real TTY.
                 terminal.show_cursor()?;

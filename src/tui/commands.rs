@@ -1,8 +1,9 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -113,6 +114,40 @@ pub(super) fn prepare(
         });
     }
     Ok(cmd)
+}
+
+pub(super) fn desktop_opener(cmd: &Command) -> bool {
+    matches!(
+        Path::new(cmd.get_program())
+            .file_name()
+            .and_then(|p| p.to_str()),
+        Some("open" | "xdg-open")
+    )
+}
+
+// Wait only for the launcher to confirm exec, not the viewer. No shell or
+// terminal is involved, and paperlit has no long-lived child to reap.
+pub(super) fn detach(cmd: &Command) -> Result<()> {
+    let output = Command::new(std::env::current_exe()?)
+        .args(["launch", "--"])
+        .arg(cmd.get_program())
+        .args(cmd.get_args())
+        .output()?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+pub(crate) fn launch(program: OsString, args: Vec<OsString>) -> Result<()> {
+    rustix::process::setsid()?;
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
 }
 
 #[cfg(test)]

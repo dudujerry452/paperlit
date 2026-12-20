@@ -2,9 +2,11 @@
 mod cnki;
 mod native;
 mod parallel;
+mod worker;
 pub use parallel::{SourceMatch, CHOICES};
+pub(crate) use worker::source_worker;
 mod pubmed;
-use native::{discover, fetch_paper};
+use native::fetch_paper;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,7 +35,7 @@ pub struct RemoteOptions {
     pub source: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RemoteResult {
     pub source: String,
     pub id: String,
@@ -56,7 +58,7 @@ pub struct RemoteResult {
     pub citations: Option<i64>,
     #[serde(skip)]
     pdf_url: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub matched_sources: Vec<SourceMatch>,
     pub provenance: String,
     pub label: String,
@@ -110,12 +112,13 @@ pub(crate) fn canonical_source(raw: &str) -> Result<String> {
 }
 
 pub fn remote(query: &str, opts: &RemoteOptions) -> Result<Vec<RemoteResult>> {
-    remote_with_status(query, opts, |line| eprintln!("[remote] {line}"))
+    remote_with_status(query, opts, None, |line| eprintln!("[remote] {line}"))
 }
 
 pub(crate) fn remote_with_status(
     query: &str,
     opts: &RemoteOptions,
+    cancel: Option<&std::io::PipeReader>,
     status: impl FnMut(String),
 ) -> Result<Vec<RemoteResult>> {
     let query = query.trim();
@@ -127,7 +130,7 @@ pub(crate) fn remote_with_status(
         && !query.starts_with("cnki:")
         && cnki::journal_id(query).is_none()
     {
-        return discover("cnki", query, opts.limit);
+        return worker::request("cnki", query, opts.limit, false, cancel);
     }
     if let Some((source, id)) = parse_remote_ref(query) {
         let source = opts
@@ -135,9 +138,9 @@ pub(crate) fn remote_with_status(
             .clone()
             .filter(|s| SOURCES.contains(&s.as_str()))
             .unwrap_or_else(|| source.unwrap_or_else(|| detect_source(&id)));
-        return Ok(vec![fetch_paper(&source, &id)?]);
+        return worker::request(&source, &id, opts.limit, true, cancel);
     }
-    parallel::search(&strategies, query, opts.limit, status)
+    parallel::search(&strategies, query, opts.limit, cancel, status)
 }
 
 fn parse_discover_item(item: &Value, strategy: &str) -> Option<RemoteResult> {

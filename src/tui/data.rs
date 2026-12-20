@@ -28,7 +28,13 @@ impl Search {
         }
     }
 
-    pub fn run(self, cfg: &Config, q: &str, status: &mut Vec<String>) -> Result<Vec<Row>> {
+    pub fn run(
+        self,
+        cfg: &Config,
+        q: &str,
+        cancel: &std::io::PipeReader,
+        status: &mut Vec<String>,
+    ) -> Result<Vec<Row>> {
         let hits = match self {
             Self::Find => query::find(
                 cfg,
@@ -52,12 +58,12 @@ impl Search {
                     limit: 30,
                     source: None,
                 };
-                return Ok(
-                    remote::remote_with_status(q, &opts, |line| status.push(line))?
-                        .into_iter()
-                        .map(Row::remote)
-                        .collect(),
-                );
+                return Ok(remote::remote_with_status(q, &opts, Some(cancel), |line| {
+                    status.push(line)
+                })?
+                .into_iter()
+                .map(Row::remote)
+                .collect());
             }
         };
         Ok(hits.into_iter().map(Row::hit).collect())

@@ -31,6 +31,19 @@ pub struct Cli {
 pub enum Command {
     /// Browse papers, search and open attachments in the terminal.
     Tui,
+    #[command(hide = true)]
+    SourceWorker {
+        source: String,
+        limit: usize,
+        #[arg(long)]
+        detail: bool,
+        query: String,
+    },
+    #[command(hide = true)]
+    Launch {
+        program: std::ffi::OsString,
+        args: Vec<std::ffi::OsString>,
+    },
     /// Create the data directory and catalog schema.
     Init {
         #[arg(long)]
@@ -270,6 +283,15 @@ pub fn run(cli: Cli) -> Result<()> {
     let cfg = Config::from_env()?;
     match cli.command {
         Command::Tui => crate::tui::run(cfg)?,
+        Command::SourceWorker {
+            source,
+            limit,
+            detail,
+            query,
+        } => {
+            remote::source_worker(&source, &query, limit, detail)?;
+        }
+        Command::Launch { program, args } => crate::tui::launch(program, args)?,
         Command::Init { json } => {
             let path = ingest::init(&cfg)?;
             if json {

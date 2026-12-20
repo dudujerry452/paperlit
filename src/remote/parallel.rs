@@ -4,7 +4,7 @@ use std::{thread, time::Instant};
 use anyhow::Result;
 use serde::Serialize;
 
-use super::{discover, native, RemoteResult};
+use super::{native, worker, RemoteResult};
 use crate::{error::fail, text};
 
 // One search per provider. Embedding is an alternative alphaXiv strategy.
@@ -47,14 +47,15 @@ pub(super) fn search(
     strategies: &[&'static str],
     query: &str,
     limit: usize,
+    cancel: Option<&std::io::PipeReader>,
     mut status: impl FnMut(String),
 ) -> Result<Vec<RemoteResult>> {
     if let [strategy] = strategies {
-        return discover(strategy, query, limit);
+        return worker::request(strategy, query, limit, false, cancel);
     }
     let limit = limit.clamp(1, 200);
     // Spawn all requests before joining. Join order, not network speed, determines ranking.
-    let mut failed = false;
+    let mut failures = Vec::new();
     let batches = thread::scope(|scope| {
         let jobs: Vec<_> = strategies
             .iter()
@@ -63,7 +64,7 @@ pub(super) fn search(
                     s,
                     scope.spawn(move || {
                         let start = Instant::now();
-                        let result = discover(s, query, limit);
+                        let result = worker::request(s, query, limit, false, cancel);
                         (start.elapsed(), result)
                     }),
                 )
@@ -81,18 +82,23 @@ pub(super) fn search(
                     batches.push((s, rows));
                 }
                 Err(e) => {
-                    failed = true;
-                    status(format!("{s}: failed ({ms} ms): {e}"));
+                    let msg = if e.to_string().starts_with(&format!("{s}: timeout")) {
+                        e.to_string()
+                    } else {
+                        format!("{s}: failed ({ms} ms): {e}")
+                    };
+                    failures.push(msg.clone());
+                    status(msg);
                 }
             }
         }
         batches
     });
     let results = merge(batches, limit);
-    if results.is_empty() && failed {
+    if results.is_empty() && !failures.is_empty() {
         return Err(fail(
             5,
-            "no hits and at least one source failed; search incomplete",
+            format!("search incomplete: {}", failures.join("; ")),
         ));
     }
     Ok(results)
