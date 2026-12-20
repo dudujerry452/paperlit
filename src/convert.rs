@@ -1,4 +1,4 @@
-//! PDF -> Markdown conversion via the vendored MarkItDown helper.
+//! PDF -> Markdown via the local PDFium / MarkItDown helper.
 //!
 //! The helper is resolved from `PAPERLIT_PDF2MD` (Nix wrapper / tests) or from
 //! the repository's `scripts/pdf2md.py`.  Conversion writes an atomically
@@ -58,7 +58,13 @@ pub fn convert_pdf(pdf: &Path, target: &Path) -> Result<ConvertedText> {
     if !script.as_os_str().is_empty() {
         cmd.arg(&script);
     }
+    let parent = target.parent().context("missing output directory")?;
+    fs::create_dir_all(parent)?;
+    let assets = tempfile::Builder::new()
+        .prefix("figures-")
+        .tempdir_in(parent)?;
     let output = cmd
+        .env("PAPERLIT_PDF_ASSETS", assets.path())
         .arg(pdf)
         .output()
         .with_context(|| format!("running {} {}", program.display(), script.display()))?;
@@ -70,10 +76,13 @@ pub fn convert_pdf(pdf: &Path, target: &Path) -> Result<ConvertedText> {
         );
     }
     let text = String::from_utf8_lossy(&output.stdout).to_string();
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
     write_atomic(target, text.as_bytes())?;
+    if text.contains(&format!(
+        "]({}/",
+        assets.path().file_name().unwrap().to_string_lossy()
+    )) {
+        assets.keep();
+    }
     let (sha256, bytes) = sha256_file(target)?;
     let pages = count_pages(&text);
     let (text_status, text_quality) = assess_quality(&text, pages);

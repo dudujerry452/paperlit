@@ -23,6 +23,7 @@
       devShells = eachSystem (pkgs:
         let
           python = pkgs.python3.withPackages (ps: with ps; [
+            pillow
             pdfminer-six
             magika
             markdownify
@@ -42,6 +43,7 @@
               pkgs.sqlite
               pkgs.onnxruntime
               pkgs.curl
+              pkgs.nodejs
               python
             ];
 
@@ -51,10 +53,10 @@
 
             # Rust `ort` loads the Nix ONNX Runtime dynamically.
             ORT_DYLIB_PATH = "${pkgs.onnxruntime}/lib/libonnxruntime.so";
-            PAPERLIT_PDF2MD = "${self}/scripts/pdf2md.py";
             PAPERLIT_PYTHON = "${python}/bin/python3";
 
             shellHook = ''
+              export PAPERLIT_PDF_DEPS="$PWD/target/pdf-deps"
               {
                 echo "paperlit dev shell — $(rustc --version)"
                 echo "  cargo test"
