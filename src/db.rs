@@ -239,7 +239,7 @@ pub fn load_work(conn: &Connection, work_id: &str) -> Result<Option<Work>> {
 
     let mut files_stmt = conn.prepare(
         "SELECT file_id, work_id, role, path, sha256, bytes, text_status, text_quality
-         FROM files WHERE work_id = ?1 ORDER BY role, path",
+         FROM files WHERE work_id = ?1 ORDER BY role, CASE WHEN text_quality='regenerated' THEN 0 ELSE 1 END, path",
     )?;
     let files = files_stmt
         .query_map(params![work_id], |r| {

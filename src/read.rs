@@ -32,6 +32,23 @@ pub struct ReadResult {
     pub text: String,
 }
 
+pub(crate) fn priority(
+    f: &crate::model::FileRecord,
+) -> (bool, bool, u8, bool, std::cmp::Reverse<i64>) {
+    let quality = match f.text_quality.as_deref() {
+        Some("abstract-only") => 2,
+        Some("supplement") => 3,
+        _ => 0,
+    };
+    (
+        f.text_quality.as_deref() != Some("regenerated"),
+        f.text_status == "low_quality",
+        quality,
+        f.role != "md",
+        std::cmp::Reverse(f.bytes),
+    )
+}
+
 pub fn read(cfg: &Config, query: &str, opts: &ReadOptions) -> Result<ReadResult> {
     let query = query.trim();
     if query.is_empty() {
@@ -65,16 +82,11 @@ pub fn read(cfg: &Config, query: &str, opts: &ReadOptions) -> Result<ReadResult>
     if !files.is_empty() {
         // Pick usable full text first: converted PDF markdown, then a full
         // remote report, and only then low-quality/abstract-only text.
-        files.sort_by_key(|f| {
-            let status = if f.text_status == "low_quality" { 2 } else { 0 };
-            let quality = match f.text_quality.as_deref() {
-                Some("abstract-only") => 2,
-                Some("supplement") => 3,
-                _ => 0,
-            };
-            let role = if f.role == "md" { 0 } else { 1 };
-            (status, quality, role, -f.bytes)
-        });
+        files.sort_by_key(|f| priority(f));
+        if files[0].text_quality.as_deref() == Some("regenerated") {
+            // read --path is the active document; get --md still lists originals.
+            files.truncate(1);
+        }
     }
     if files.is_empty() {
         let kind = if opts.note { "note" } else { "Markdown" };

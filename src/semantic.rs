@@ -371,6 +371,8 @@ pub fn reindex(cfg: &Config, explicit_model: Option<&Path>) -> Result<SemanticSt
              FROM works w JOIN files f ON f.work_id = w.work_id
              WHERE w.status='curated' AND f.role IN ('md','note','remote-report')
                AND f.text_status='available'
+               AND (f.role!='md' OR f.text_quality='regenerated' OR NOT EXISTS
+                    (SELECT 1 FROM files v WHERE v.work_id=w.work_id AND v.role='md' AND v.text_quality='regenerated'))
              ORDER BY w.work_id, f.role, f.path",
         )?;
         let rows = stmt.query_map([], |r| {

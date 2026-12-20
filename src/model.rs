@@ -37,7 +37,7 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct FileRecord {
     pub file_id: String,
     pub work_id: String,

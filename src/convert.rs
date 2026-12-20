@@ -81,7 +81,7 @@ pub fn convert_pdf(pdf: &Path, target: &Path) -> Result<ConvertedText> {
         "]({}/",
         assets.path().file_name().unwrap().to_string_lossy()
     )) {
-        assets.keep();
+        let _ = assets.keep();
     }
     let (sha256, bytes) = sha256_file(target)?;
     let pages = count_pages(&text);
@@ -176,7 +176,20 @@ pub fn count_pages(text: &str) -> Option<i64> {
 /// Scanned/complex PDFs produce almost no text.  v1 has no OCR, so mark them
 /// `low_quality` instead of pretending the text is usable.
 pub fn assess_quality(text: &str, pages: Option<i64>) -> (String, Option<String>) {
-    let chars = text.chars().filter(|c| !c.is_whitespace()).count() as i64;
+    let body = strip_page_markers(text);
+    // Repeated publisher footers alone must not make a broken extraction usable.
+    let mut seen = std::collections::HashSet::new();
+    let chars = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("![") && !line.starts_with("> 公式待核对"))
+        .filter(|line| pages.unwrap_or(0) < 3 || seen.insert(*line))
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_whitespace() && !c.is_control())
+                .count() as i64
+        })
+        .sum::<i64>();
     let chars_per_page = match pages {
         Some(p) if p > 0 => chars / p,
         _ => chars,
@@ -214,6 +227,14 @@ mod tests {
         let long = "word ".repeat(2000);
         let (status, _) = assess_quality(&long, Some(2));
         assert_eq!(status, "available");
+    }
+
+    #[test]
+    fn repeated_footer_is_not_body_text() {
+        let text = (1..=10)
+            .map(|n| format!("## Page {n}\n\n{}\n", "Publisher footer ".repeat(9)))
+            .collect::<String>();
+        assert_eq!(assess_quality(&text, count_pages(&text)).0, "low_quality");
     }
 
     #[test]

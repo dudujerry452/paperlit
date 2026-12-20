@@ -22,3 +22,4 @@ pub mod schema;
 pub mod semantic;
 pub mod text;
 mod tui;
+pub mod versions;

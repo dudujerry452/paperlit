@@ -148,6 +148,18 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// 根据已有 PDF 重新生成 MD，保留原件并切换到新版。
+    RegenMd {
+        work_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 恢复到上个版本，不删除磁盘上的任何文件。
+    RestoreMd {
+        work_id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Fetch a remote paper's PDF + Markdown into a plain directory (no catalog write).
     Grab {
         /// Remote id: source:id, DOI, arXiv id, OpenAlex W…, or PMID.
@@ -474,6 +486,12 @@ pub fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
+        }
+        Command::RegenMd { work_id, json } => {
+            change_md(&cfg, &work_id, crate::versions::Change::Regenerate, json)?
+        }
+        Command::RestoreMd { work_id, json } => {
+            change_md(&cfg, &work_id, crate::versions::Change::Restore, json)?
         }
         Command::Doctor { json } => {
             let report = maintenance::doctor(&cfg)?;
@@ -873,6 +891,32 @@ pub fn run(cli: Cli) -> Result<()> {
                 ));
             }
         },
+    }
+    Ok(())
+}
+
+fn change_md(cfg: &Config, id: &str, action: crate::versions::Change, json: bool) -> Result<()> {
+    let result = crate::versions::change(cfg, id, action)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        let label = if action == crate::versions::Change::Restore {
+            "已恢复上个版本"
+        } else {
+            "已根据 PDF 重新生成 MD"
+        };
+        println!(
+            "{} · {} · {}",
+            id,
+            label,
+            result
+                .current
+                .as_deref()
+                .map_or_else(|| "原先无 MD".into(), |p| p.display().to_string())
+        );
+        if result.can_restore {
+            println!("恢复：paperlit restore-md {id}");
+        }
     }
     Ok(())
 }

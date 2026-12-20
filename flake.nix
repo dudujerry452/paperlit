@@ -53,6 +53,7 @@
 
             # Rust `ort` loads the Nix ONNX Runtime dynamically.
             ORT_DYLIB_PATH = "${pkgs.onnxruntime}/lib/libonnxruntime.so";
+            PAPERLIT_PDF2MD = "${self}/scripts/pdf2md.py";
             PAPERLIT_PYTHON = "${python}/bin/python3";
 
             shellHook = ''

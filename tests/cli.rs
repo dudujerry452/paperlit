@@ -350,6 +350,63 @@ fn fake_pdf_helper(dir: &Path) -> PathBuf {
     script
 }
 
+#[test]
+fn markdown_history_preserves_originals_and_rejects_failed_switches() {
+    let (tmp, corpus, data) = fixture();
+    run_ok(&data, &["ingest", corpus.to_str().unwrap(), "--no-convert"]);
+    let id = "guo2019fgf";
+    let helper = fake_pdf_helper(tmp.path());
+    let env = [("PAPERLIT_PDF2MD", helper.display().to_string())];
+    let regen = || run_env(&data, &["regen-md", id, "--json"], &env);
+    let restore = || run(&data, &["restore-md", id, "--json"]);
+    let active = || {
+        PathBuf::from(
+            String::from_utf8(run_ok(&data, &["read", id, "--path"]).stdout)
+                .unwrap()
+                .trim(),
+        )
+    };
+    let old = active();
+    assert!(!restore().status.success());
+    let db = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
+    db.execute("INSERT INTO chunks(chunk_id,file_id,work_id,ordinal,char_start,char_end,text)
+                SELECT 'sample',file_id,work_id,0,0,1,'old' FROM files WHERE work_id=?1 AND role='md'",[id]).unwrap();
+    let one = json(&regen());
+    let first = active();
+    assert_eq!(one["previous"], old.to_str().unwrap());
+    assert_eq!(one["current"], first.to_str().unwrap());
+    assert_eq!(
+        json(&run_ok(&data, &["get", id, "--md", "--json"]))["paths"][0],
+        one["current"]
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM chunks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let two = json(&regen());
+    let second = active();
+    assert_eq!(two["previous"], one["current"]);
+    assert_ne!(first, second);
+    fs::write(&helper, "#!/bin/sh\necho short\n").unwrap();
+    assert!(!regen().status.success());
+    fs::write(&helper, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(!regen().status.success());
+    assert_eq!(active(), second);
+    let missing = first.with_extension("moved");
+    fs::rename(&first, &missing).unwrap();
+    assert!(!restore().status.success());
+    assert_eq!(active(), second);
+    fs::rename(&missing, &first).unwrap();
+    assert_eq!(json(&restore())["can_restore"], true);
+    assert_eq!(active(), first);
+    assert_eq!(json(&restore())["can_restore"], false);
+    assert_eq!(active(), old);
+    assert!(first.is_file() && second.is_file());
+    assert_eq!(fs::read_to_string(old).unwrap(), GUO_MD);
+    assert!(!restore().status.success());
+}
+
 fn fake_curl_failure(dir: &Path) -> PathBuf {
     let script = dir.join("curl-fail.sh");
     fs::write(
