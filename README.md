@@ -39,7 +39,7 @@ devShell 提供：
 - Rust 1.93、cargo、clippy、rustfmt、gcc
 - `onnxruntime` 1.23（`ORT_DYLIB_PATH`）
 - Python 3 + vendored MarkItDown 所需依赖（pdfminer.six、magika、bs4 等）
-- `PAPERLIT_PDF2MD=.../scripts/pdf2md.py`
+- `PAPERLIT_PDF2MD=.../scripts/pdf2md.py`，开发版也可自动定位仓库脚本。原生 PDF 依赖见下文。
 
 常用命令：
 
@@ -81,7 +81,7 @@ cargo fmt --check
 
 ## 终端界面
 
-在仓库内运行 `cargo build --locked`，再运行 `bin/paperlit tui`。如果系统安装版尚未更新，请用仓库入口。开发环境提供 ONNX Runtime 和 PDF 转换依赖；语义检索还需已有索引和模型（`PAPERLIT_MODEL_DIR`）。
+在仓库内运行 `cargo build --release --locked`，再运行 `bin/paperlit tui`。如果系统安装版尚未更新，请用仓库入口。开发环境提供 ONNX Runtime 和 PDF 转换依赖；语义检索还需已有索引和模型（`PAPERLIT_MODEL_DIR`）。
 
 | 按键 | 操作 |
 |---|---|
@@ -92,7 +92,8 @@ cargo fmt --check
 | `g` | 将选中的远端结果存到远端缓存；可打开附件，暂不进入本地搜索 |
 | `i`、`I`（Shift+i） | 将远端结果或缓存文献加入本地文献库；大写同时加入精选 |
 | `c` | 已入库文献加星或取消星标，包括远端缓存；不删除文献或附件 |
-| `o`、`p`、`m` | 打开选中附件、首个 PDF、首个 Markdown（全文优先，再笔记、报告） |
+| `o`、`p`、`m` | 打开选中附件、首个 PDF、当前 Markdown（全文优先，报告或笔记后备） |
+| `M`、`U` | 根据 PDF 重新生成 MD 并切换、恢复到上个版本；保留磁盘原件 |
 | `a` | 选择已有分组，Enter 加入或移出当前文献 |
 | `?`、`Esc`、`R`、`q` | 帮助、关闭弹窗或返回、刷新文献库、退出 |
 
@@ -178,7 +179,19 @@ bin/paperlit read "Guo 2019 fractional" --note       # 显式要笔记；没有�
 
 ## PDF → Markdown
 
-- 使用 `vendor/markitdown` v0.1.4，PDF converter 已 patch 出 `## Page N` 标记。
+有文字层的 PDF 优先使用 PDFium 读取字形、字号与坐标，按栏整理正文，独立公式输出可编辑 LaTeX，不拿截图代替公式。Pillow 导出部分插图，和 Markdown 放在一起，移动时需保留相邻的 `figures-*` 目录。Node.js 和 KaTeX 可选，用于检查公式能否排版，不保证数学内容正确。PDFium 缺失或失败时尝试仓库内的 MarkItDown。两条路径都离线，输出 `## Page N`。
+
+Linux x86-64 开发环境首次运行 `python3 scripts/setup-pdf.py` 获取校验过的 pypdfium2 5.6.0 和 KaTeX 0.16.22（仅写入忽略的 `target/pdf-deps`；已有目录则不覆盖）。可用 `PAPERLIT_PDF_DEPS` 指向同布局目录；其他平台可使用含 pypdfium2 和 Pillow 的 `PAPERLIT_PYTHON`。完整步骤见 [转换与恢复测试](docs/pdf-native.md)。
+
+### 手动切换版本
+
+`bin/paperlit regen-md <work_id>`：只用本地或缓存文献的已有 PDF。生成成功即切换，`read --path` 只给当前新版，`get --md` 可查原始附件。转换失败、正文太少、存在多份不同 PDF 时不切换。
+
+`bin/paperlit restore-md <work_id>`：回退一次，连续执行可回到原始状态（可能只有摘要报告或没有 MD）。旧文件不删除；若上版文件缺失，保留当前版本。两条命令都支持 `--json`，返回 `previous`、`current` 和 `can_restore`。
+
+版本保存在 `$PAPERLIT_DATA/text/versions/revision-*/`。切换使该文献原 MD 的语义索引失效；不自动重建，需要时手动运行 `paperlit reindex --semantic`。来源、分组、星标、PDF、笔记、摘要报告不变。
+
+### 自动转换
 - 默认把派生文本写入 `$PAPERLIT_DATA/text/<work_id>/`，不污染语料目录。
 - `--write-md` 显式写入 `<root>/md/<stem>.md`，且绝不覆盖已有文件。
 - `--no-convert` 只做 catalog；已有派生文本仍会挂到 work。
@@ -238,7 +251,7 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
   - 尝试下载 PDF：arXiv 走 `arxiv.org/pdf`，alphaXiv 独有条目走其 `.pdf` 地址，OpenAlex/DOI 走
     OpenAlex OA 链接，PLOS ONE 走 printable 端点；保存到
     `$PAPERLIT_DATA/remote/<source>/<id>.pdf`
-  - 如果远端英文文本只有题录 + 摘要，则用已下载 PDF 走 MarkItDown
+  - 如果远端英文文本只有题录 + 摘要，则用已下载 PDF 走上述离线转换流程
     转 Markdown，写入 `$PAPERLIT_DATA/text/<work_id>/`；全文远端文本则保留
     `remote-report`，不重复转换
   - work `status=remote-cache`，`origin=remote:<source>:<id>`（不可改写）

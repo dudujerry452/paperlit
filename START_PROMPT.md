@@ -82,3 +82,8 @@
 - 每步可验证；给出变更摘要和测试命令。
 - 遇到与需求书冲突的地方，先问，不自行改架构。
 - 用中文交流，回答尽量简洁。
+
+## PDF 原生转换分支补充
+
+- 当前 PDF 优先用 `scripts/pdf_native/`，MarkItDown 作为后备。不要把独立 pdf-test 的运行目录当成部署依赖。
+- `regen-md` 和 `restore-md` 是显式写操作。验证时使用隔离目录，参见 `docs/pdf-native.md`。

@@ -132,17 +132,19 @@
 - **FR-SEM-10** 模型输出必须与 ONNX fp32 参考一致；spike 已达标（cosine = 1.0，排名完全相同）。
 - **FR-SEM-11** Rust 侧优先用 `ort` crate + `tokenizers` crate；若 Nix 链接问题无法解决，退回受控 Python helper。
 
-### FR-PDF：文档转换（vendored MarkItDown）
+### FR-PDF：文档转换（原生 PDFium，MarkItDown 后备）
 
-- **FR-PDF-1** 使用 vendored MarkItDown v0.1.4 做文档 → Markdown；支持 PDF、Office、HTML 等。
+- **FR-PDF-1** PDF 优先读取原生字形、基线和横线，重建阅读顺序、标题与可编辑 LaTeX；插图单独保存。保留 vendored MarkItDown v0.1.4 作为后备。
 - **FR-PDF-2** PDF converter 已本地 patch：逐页提取，输出 `## Page N` 标记。
 - **FR-PDF-3** 输出 Markdown 到数据目录；`--write-md` 可显式写入语料目录。
 - **FR-PDF-4** 记录 `text_status`：`available | missing | low_quality`。
 - **FR-PDF-5** chunk 继承页码锚点，支持“这句话来自第几页”。
 - **FR-PDF-6** 扫描版标记 `low_quality`；v1 不做 OCR。
 - **FR-PDF-7** 提取失败不得破坏原 PDF 或已有 md。
-- **FR-PDF-8** PDF 依赖 `pdfminer.six`；helper 由 Nix 打包，不联网。
+- **FR-PDF-8** 原生路径使用 pypdfium2，Pillow 提取插图，可选 Node.js + KaTeX 检查语法；后备依赖 `pdfminer.six` 等。转换时不联网。
 - **FR-PDF-9** 不引入 `pymupdf4llm` 作为运行时依赖。
+- **FR-PDF-10** `regen-md <work_id>` / TUI `M` 复用本地或缓存的 PDF，生成独立版本，正文有效才切换。旧 MD 与报告、笔记和 PDF 原件保留；不改变文献 ID、来源、分组、星标与状态。
+- **FR-PDF-11** `restore-md <work_id>` / TUI `U` 逐次恢复到上个版本，直至原始附件状态。两条命令支持 JSON；操作失败不改变当前选择，切换后不得检索到旧 MD 的语义片段，不自动执行索引重建。
 
 ### FR-NOTE：笔记
 
@@ -523,7 +525,7 @@ sha256 校验
 
 ### 12.3 文档转换 helper
 
-- vendored MarkItDown v0.1.4（MIT）。
+- 原生 PDF 组件位于 `scripts/pdf_native/`，开发依赖用 `scripts/setup-pdf.py` 按固定摘要获取。后备为 vendored MarkItDown v0.1.4（MIT）。
 - 本地 patch：`PdfConverter` 输出 `## Page N`。
 - 依赖：`pdfminer.six`、`magika`、`markdownify` 等；由 Nix 打包。
 - Rust 主程序通过 `PAPERLIT_PDF2MD` 调用 helper；helper 不联网。

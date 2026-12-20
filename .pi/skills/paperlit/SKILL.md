@@ -195,3 +195,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
   → remote "..." --json              → 得到 alphaxiv:2610.40113
   → grab alphaxiv:2610.40113 --json  → /tmp/paperlit-grab/...（未入库）
 ```
+
+## 8. 手动切换 PDF 正文版本
+
+仅用户明确要求时执行 `regen-md <work_id> --json`（TUI 大写 M）或 `restore-md <work_id> --json`（大写 U）。前者用已有 PDF 生成并切换新版，后者逐版恢复；两者都写入 catalog，不用于只读预览。原附件保留，用 `read <work_id> --path` 查当前路径。公式能排版不等于内容正确。切换不会自动重建语义索引，不擅自执行 reindex。
