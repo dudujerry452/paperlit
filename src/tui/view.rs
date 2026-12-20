@@ -1,4 +1,4 @@
-use super::{App, Overlay, Panel, Search, SHELVES};
+use super::{data::FAVORITES, App, JobKind, Overlay, Panel, Search, SHELVES};
 use ratatui::{
     layout::{Constraint as C, Layout, Rect},
     style::{Color, Style, Stylize},
@@ -70,6 +70,8 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 Line::from("检索").cyan().bold(),
                 "/  本地精确 · s  本地语义 · r  远端（Tab 切换来源）".into(),
                 "g  抓取选中远端结果到临时目录，不入库".into(),
+                "i  入远端缓存 · I  入远端缓存并精选".into(),
+                "c  加入或移出精选（不改变搜索范围，不删文献）".into(),
                 "a  加入或移出已有分组（仅已入库文献）".into(),
                 Line::from("打开").cyan().bold(),
                 "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
@@ -199,6 +201,8 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                 if n == 0 {
                     let hint = if app.results.is_some() {
                         "没有结果 · Esc 返回"
+                    } else if app.shelf == FAVORITES {
+                        "暂无精选 · 在全部文献中按 c 加入精选"
                     } else {
                         "暂无文献 · / 本地搜索 · r 远端搜索"
                     };
@@ -215,7 +219,8 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                     .take(height)
                     .map(|r| {
                         let date = r.year.map_or_else(|| "   —".into(), |y| y.to_string());
-                        Line::from(format!("{date}  {}", r.title))
+                        let star = if r.favorite { "★ " } else { "" };
+                        Line::from(format!("{date}  {star}{}", r.title))
                     })
                     .collect();
                 list(f, inner, rows, app.selected - start, focused);
@@ -258,10 +263,10 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     let message = if !app.status.is_empty() {
         app.status.clone()
     } else if let Some(job) = &app.job {
-        if job.grabbing {
-            "正在抓取…  可继续浏览".into()
-        } else {
-            "正在搜索…  Esc 取消".into()
+        match job.kind {
+            JobKind::Grab => "正在抓取…  可继续浏览".into(),
+            JobKind::Import => "正在入库…  可继续浏览".into(),
+            JobKind::Search => "正在搜索…  Esc 取消".into(),
         }
     } else if app.focus == Panel::Library && app.shelf >= SHELVES.len() {
         app.groups[app.shelf - SHELVES.len()].description.clone()
@@ -278,9 +283,11 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         Panel::Details => "↑↓ 滚动",
         Panel::Papers => {
             if app.current().is_some_and(|r| r.remote) {
-                "g 抓取"
+                "i 入库 · I 入库并精选 · g 抓取"
+            } else if app.current().is_some_and(|r| r.favorite) {
+                "c 移出精选 · a 分组"
             } else {
-                "a 分组"
+                "c 加入精选 · a 分组"
             }
         }
     };

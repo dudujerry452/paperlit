@@ -1100,6 +1100,7 @@ fn ensure_promoted_assets(
     work_id: &str,
     source: &str,
     id: &str,
+    warn: &mut impl FnMut(String),
 ) -> Result<()> {
     let Some(work) = load_work(conn, work_id)? else {
         return Ok(());
@@ -1134,7 +1135,7 @@ fn ensure_promoted_assets(
         match fetch_pdf(cfg, source, id, &result) {
             Ok(path) => path,
             Err(err) => {
-                eprintln!("warning: PDF download skipped: {err}");
+                warn(format!("PDF download skipped: {err}"));
                 None
             }
         }
@@ -1147,7 +1148,7 @@ fn ensure_promoted_assets(
             .and_then(|pdf| match convert_for_work(cfg, work_id, pdf) {
                 Ok(text) => Some(text),
                 Err(err) => {
-                    eprintln!("warning: PDF conversion skipped: {err}");
+                    warn(format!("PDF conversion skipped: {err}"));
                     None
                 }
             })
@@ -1204,6 +1205,15 @@ fn ensure_promoted_assets(
 }
 
 pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
+    promote_with_warnings(cfg, remote_id, curate, |msg| eprintln!("warning: {msg}"))
+}
+
+pub(crate) fn promote_with_warnings(
+    cfg: &Config,
+    remote_id: &str,
+    curate: bool,
+    mut warn: impl FnMut(String),
+) -> Result<Work> {
     let (source, id) = match parse_remote_ref(remote_id) {
         Some((Some(source), id)) => (source, id),
         Some((None, id)) => (detect_source(&id), id),
@@ -1235,8 +1245,9 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
         }
         // An older promotion may have only the remote report.  Fill in the
         // PDF, and convert it when the remote text is abstract-only.
-        if let Err(err) = ensure_promoted_assets(cfg, &mut conn, &work_id, &source, &id) {
-            eprintln!("warning: could not complete promoted assets: {err}");
+        if let Err(err) = ensure_promoted_assets(cfg, &mut conn, &work_id, &source, &id, &mut warn)
+        {
+            warn(format!("could not complete promoted assets: {err}"));
         }
         if curate && status != "curated" {
             return curate_impl(&mut conn, &work_id, true);
@@ -1252,7 +1263,7 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
     let pdf = match fetch_pdf(cfg, &source, &id, &result) {
         Ok(path) => path,
         Err(err) => {
-            eprintln!("warning: PDF download skipped: {err}");
+            warn(format!("PDF download skipped: {err}"));
             None
         }
     };
@@ -1270,7 +1281,7 @@ pub fn promote(cfg: &Config, remote_id: &str, curate: bool) -> Result<Work> {
             .and_then(|pdf| match convert_for_work(cfg, &work_id, pdf) {
                 Ok(text) => Some(text),
                 Err(err) => {
-                    eprintln!("warning: PDF conversion skipped: {err}");
+                    warn(format!("PDF conversion skipped: {err}"));
                     None
                 }
             })

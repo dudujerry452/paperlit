@@ -19,7 +19,7 @@
 - Khoj 需要 Docker + PostgreSQL/pgvector + 模型，且当前 embedding 模型加载失败。
 - 精确查询没有权威目录：文件名、别名、DOI 之间没有稳定映射。
 - 语义查询没有可控、离线、来源清晰的本地索引。
-- 需要明确区分“精选的本地文献”和“远端检索结果”。
+- 需要明确区分“本地可检索文献”和“远端检索结果”。
 
 ## 2. 范围
 
@@ -77,7 +77,8 @@
 | **file** | work 的附件：PDF、派生文本、笔记、图表、远端报告 |
 | **asset** | 一个 work 及其全部 files/metadata/状态 |
 | **chunk** | 语义检索的文本片段，带 work/file/页/偏移 |
-| **curated** | 用户精选、进入本地检索的资产 |
+| **curated** | 进入默认本地检索的资产，与精选标记无关 |
+| **精选文献** | 用户手动加星的库内文献，可包括远端缓存，初始为空 |
 | **remote-cache** | 从远端抓取但尚未 curated 的资产 |
 | **origin** | 资产最初来源：`local` 或 `remote:<source>:<id>`，不可改写 |
 | **model dir** | `model.onnx`、`tokenizer.json`、manifest、license 所在目录 |
@@ -90,7 +91,7 @@
 1. “找 Seyb 2024 那篇。” → 精确查询。
 2. “哪篇讲了 one-point scale independence？” → 语义查询。
 3. “用中文问 fractional Gaussian fields。” → 跨语言语义查询。
-4. “这个结果是本地精选还是远端搜的？” → 来源标记。
+4. “这个结果来自本地检索还是远端检索？” → 来源标记。
 5. “把这篇远端论文收进本地库。” → 显式 promote。
 6. “这篇 PDF 有没有全文？” → `doctor`/`stats` 显示 `text_status`。
 7. “agent 回答文献问题前，先查本地。” → skill 强制 local-first。
@@ -230,6 +231,7 @@
 - **FR-TUI-2** 焦点和弹窗决定按键语义；支持本地精确/语义、显式远端检索、临时抓取、已有分组成员管理。
 - **FR-TUI-3** 默认 `open` 打开 PDF、Markdown，支持 TOML 配置分类型命令和自定义快捷命令。参数逐个传递，不拼接 shell 字符串。附件打开器 `open`、`xdg-open` 静默独立运行，不接管终端；自定义快捷键和交互命令仍可使用终端。
 - **FR-TUI-4** 远端搜索期间 Esc 终止本次查询各个来源及其辅助进程，保持原列表，允许立即重新检索。
+- **FR-TUI-5** 默认打开全部文献；精选文献仅包含手动加星条目。远端结果按 `i` 入缓存，`I` 入缓存并加星。已入库条目按 `c` 切换星标，状态持久保存到 `tags` 的 `paperlit:favorite` 标签。取消星标不删除条目、附件或其他标签；星标与检索、来源、状态和分组独立。
 
 ### FR-CLI：命令行与机器接口
 
@@ -480,7 +482,7 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
 2. `find/search` 默认只返回 curated；`--all` 才显示 remote-cache/stub。
 3. `remote` 结果必须带 `[REMOTE]`，默认不写 catalog。
 4. `promote` 是唯一入库通道；`origin` 保留；写 `events`。
-5. 任何回答不得把远端结果说成本地精选。
+5. 任何回答不得把远端结果说成本地 `curated` 文献。
 
 ### 11.3 Promote
 

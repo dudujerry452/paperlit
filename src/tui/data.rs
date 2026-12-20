@@ -1,5 +1,5 @@
 //! List queries fetch only headings. Resolve files and authors for the selected work.
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -66,7 +66,11 @@ impl Search {
                 .collect());
             }
         };
-        Ok(hits.into_iter().map(Row::hit).collect())
+        let mut rows: Vec<_> = hits.into_iter().map(Row::hit).collect();
+        if let Some(conn) = db::open_optional_readonly(&cfg.db_path())? {
+            mark_favorites(&conn, &mut rows)?;
+        }
+        Ok(rows)
     }
 }
 
@@ -79,16 +83,68 @@ pub(super) fn groups(cfg: &Config) -> Result<Vec<GroupSummary>> {
     Ok(vec![])
 }
 
-pub(super) const SHELVES: [&str; 3] = ["精选文献", "远端缓存", "全部文献"];
+pub(super) const SHELVES: [&str; 3] = ["全部文献", "精选文献", "远端缓存"];
+pub(super) const FAVORITES: usize = 1;
+
+// This tag is independent of works.status, origin and the search indexes.
+const FAVORITE_TAG: &str = "paperlit:favorite";
+
+fn mark_favorites(conn: &rusqlite::Connection, rows: &mut [Row]) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT work_id FROM tags WHERE tag=?1")?;
+    let ids = stmt
+        .query_map([FAVORITE_TAG], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    for row in rows {
+        row.favorite = ids.contains(&row.id);
+    }
+    Ok(())
+}
+
+pub(super) fn set_favorite(cfg: &Config, id: &str, favorite: bool) -> Result<()> {
+    let mut conn = db::open_optional_rw(&cfg.db_path())?.context("文献库未初始化")?;
+    let tx = conn.transaction()?;
+    let sql = if favorite {
+        "INSERT OR IGNORE INTO tags(work_id,tag) VALUES (?1,?2)"
+    } else {
+        "DELETE FROM tags WHERE work_id=?1 AND tag=?2"
+    };
+    if tx.execute(sql, [id, FAVORITE_TAG])? != 0 {
+        db::record_event(
+            &tx,
+            "favorite",
+            Some(id),
+            &serde_json::json!({"enabled": favorite}),
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn import(cfg: &Config, remote_id: &str, favorite: bool) -> Result<(Row, Vec<String>)> {
+    let mut warnings = vec![];
+    let work = remote::promote_with_warnings(cfg, remote_id, false, |msg| warnings.push(msg))?;
+    if favorite {
+        set_favorite(cfg, &work.work_id, true)
+            .with_context(|| format!("已入库 {}，但未能加入精选", work.work_id))?;
+    }
+    let mut row = Row {
+        id: work.work_id,
+        title: work.title,
+        year: work.year,
+        ..Default::default()
+    };
+    let conn = db::open_optional_readonly(&cfg.db_path())?.context("文献库未初始化")?;
+    mark_favorites(&conn, std::slice::from_mut(&mut row))?;
+    Ok((row, warnings))
+}
 
 pub(super) fn browse(cfg: &Config, shelf: usize, groups: &[GroupSummary]) -> Result<Vec<Row>> {
     let Some(conn) = db::open_optional_readonly(&cfg.db_path())? else {
         return Ok(vec![]);
     };
     let (filter, arg) = match shelf {
-        0 => ("status = ?1", "curated"),
-        1 => ("status = ?1", "remote-cache"),
-        2 => ("status != ?1", "archived"),
+        0 | FAVORITES => ("status != ?1", "archived"),
+        2 => ("status = ?1", "remote-cache"),
         i => (
             "work_id IN (SELECT work_id FROM work_groups WHERE group_id=?1)",
             groups[i - SHELVES.len()].group_id.as_str(),
@@ -105,7 +161,12 @@ pub(super) fn browse(cfg: &Config, shelf: usize, groups: &[GroupSummary]) -> Res
             ..Default::default()
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    mark_favorites(&conn, &mut rows)?;
+    if shelf == FAVORITES {
+        rows.retain(|r| r.favorite);
+    }
+    Ok(rows)
 }
 
 #[derive(Default)]
@@ -114,6 +175,7 @@ pub(super) struct Row {
     pub title: String,
     pub year: Option<i64>,
     pub remote: bool,
+    pub favorite: bool,
     pub note: String,
     pub details: String,
     pub files: Vec<(String, PathBuf)>,

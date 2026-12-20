@@ -45,12 +45,19 @@ enum Overlay {
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
     Grab(Box<GrabResult>, Vec<String>),
+    Imported(String, Box<Row>, Vec<String>),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    Search,
+    Grab,
+    Import,
 }
 struct Job {
     rx: Receiver<Result<Done>>,
     // Closing the last writer cancels every source, including on refresh or quit.
     _keep_alive: io::PipeWriter,
-    grabbing: bool,
+    kind: JobKind,
 }
 
 struct App {
@@ -107,7 +114,10 @@ impl App {
 
     fn browse(&mut self, shelf: usize) -> Result<()> {
         if let Some(job) = &self.job {
-            ensure!(!job.grabbing, "等待抓取完成后再切换文献库");
+            ensure!(
+                job.kind == JobKind::Search,
+                "等待抓取或入库完成后再切换文献库"
+            );
             self.job = None;
         }
         let rows = data::browse(&self.cfg, shelf, &self.groups)?;
@@ -133,7 +143,7 @@ impl App {
 
     fn start(
         &mut self,
-        grabbing: bool,
+        kind: JobKind,
         f: impl FnOnce(io::PipeReader) -> Result<Done> + Send + 'static,
     ) -> Result<()> {
         ensure!(self.job.is_none(), "任务进行中");
@@ -146,7 +156,7 @@ impl App {
             })?;
         self.job = Some(Job {
             rx,
-            grabbing,
+            kind,
             _keep_alive: keep_alive,
         });
         Ok(())
@@ -172,6 +182,20 @@ impl App {
                 self.focus = Panel::Papers;
                 self.select(0)?;
             }
+            Done::Imported(remote_id, row, warnings) => {
+                let label = if row.favorite {
+                    "已入库 · 已精选"
+                } else {
+                    "已入库"
+                };
+                self.status = format!("{label}  {}  {}", row.id, warnings.join("; "));
+                if let Some(i) = self.rows.iter().position(|r| r.remote && r.id == remote_id) {
+                    self.rows[i] = *row;
+                    if self.selected == i {
+                        self.select(i)?;
+                    }
+                }
+            }
             Done::Grab(grab, warnings) => {
                 let id = format!("{}:{}", grab.source, grab.id);
                 self.status = format!("临时抓取 · 未入库  {id}  {}", warnings.join("; "));
@@ -191,11 +215,45 @@ impl App {
         let row = self.current().context("请选择远端结果")?;
         ensure!(row.remote, "仅可抓取远端结果 · r 远端搜索");
         let id = row.id.clone();
-        self.start(true, move |_| {
+        self.start(JobKind::Grab, move |_| {
             let mut warnings = vec![];
             let grab = remote::grab_with_warnings(&id, None, |msg| warnings.push(msg))?;
             Ok(Done::Grab(Box::new(grab), warnings))
         })
+    }
+
+    fn import(&mut self, favorite: bool) -> Result<()> {
+        let row = self.current().context("请选择远端结果")?;
+        ensure!(row.remote, "文献已入库 · c 切换精选");
+        let id = row.id.clone();
+        let cfg = self.cfg.clone();
+        self.start(JobKind::Import, move |_| {
+            let (row, warnings) = data::import(&cfg, &id, favorite)?;
+            Ok(Done::Imported(id, Box::new(row), warnings))
+        })
+    }
+
+    fn toggle_favorite(&mut self) -> Result<()> {
+        ensure!(self.job.is_none(), "任务进行中");
+        let row = self
+            .rows
+            .get_mut(self.selected)
+            .context("请选择已入库文献")?;
+        ensure!(!row.remote, "远端结果请按 I 入库并精选");
+        let favorite = !row.favorite;
+        data::set_favorite(&self.cfg, &row.id, favorite)?;
+        row.favorite = favorite;
+        self.status = if favorite {
+            "已加入精选"
+        } else {
+            "已移出精选"
+        }
+        .into();
+        if !favorite && self.results.is_none() && self.shelf == data::FAVORITES {
+            self.rows.remove(self.selected);
+            self.select(self.selected)?;
+        }
+        Ok(())
     }
 
     fn command(&self, key: char) -> Result<Action> {
@@ -280,7 +338,7 @@ impl App {
                     }
                     Key::Enter if !q.trim().is_empty() => {
                         let cfg = self.cfg.clone();
-                        return self.start(false, move |cancel| {
+                        return self.start(JobKind::Search, move |cancel| {
                             let mut statuses = Vec::new();
                             let title = format!("{} · {q}", mode.label());
                             let rows = mode.run(&cfg, q.trim(), &cancel, &mut statuses)?;
@@ -376,8 +434,10 @@ impl App {
             }
             Key::Char('R') => self.refresh()?,
             Key::Char('g') => self.grab()?,
+            Key::Char(c @ ('i' | 'I')) => self.import(c == 'I')?,
+            Key::Char('c') => self.toggle_favorite()?,
             Key::Esc => {
-                if self.job.as_ref().is_some_and(|j| !j.grabbing) {
+                if self.job.as_ref().is_some_and(|j| j.kind == JobKind::Search) {
                     self.job = None;
                     self.status = "已取消搜索".into();
                 } else if self.results.is_some() {
@@ -438,8 +498,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             app.key(key.code)
         };
         match action {
-            Ok(Action::Quit) if app.job.as_ref().is_some_and(|j| j.grabbing) => {
-                app.status = "等待抓取完成，避免中断下载".into()
+            Ok(Action::Quit) if app.job.as_ref().is_some_and(|j| j.kind != JobKind::Search) => {
+                app.status = "等待抓取或入库完成，避免中断写入".into()
             }
             Ok(Action::Quit) => break,
             Ok(Action::Stay) => {}

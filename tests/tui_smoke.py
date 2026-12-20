@@ -25,6 +25,8 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if self.path.startswith(('/search/v2/paper/discover/embedding?', '/search/v2/paper/discover/keyword?')):
             body = json.dumps([{'paperId': '2401.12345', 'title': 'Fixture search result'}])
+        elif self.path == '/overview/2401.67890.md':
+            body = '# Favorite snow study\n\nAnother short abstract.'
         elif self.path == '/overview/2401.12345.md':
             body = '# Fixture search result\n\nShort abstract only.'
         else:
@@ -50,6 +52,7 @@ def run(root, url):
     paths = [root / f'a ; {{id}} 你好.{ext}' for ext in ('pdf', 'md')]
     with sqlite3.connect(root/'catalog.db') as db:
         db.execute("INSERT INTO works(work_id,kind,title,title_norm,year,created_at,updated_at) VALUES ('test1','paper','Sample Paper','sample paper',2025,1,1)")
+        db.execute("INSERT INTO tags VALUES ('test1', 'unrelated')")
         for file in paths:
             file.write_text('fixture')
             role = file.suffix[1:]
@@ -105,6 +108,13 @@ for _ in range(200):
     try:
         tmux('new-session', '-d', '-x', '115', '-y', '22', str(exe), 'tui')
         print(expect('Sample Paper'))
+        expect('暂无精选', '1', 'j', 'Enter')
+        expect('Sample Paper', '1', 'k', 'Enter')
+        assert '★ Sample Paper' in expect('已加入精选', 'c')
+        expect('★ Sample Paper', '1', 'j', 'Enter')
+        assert '暂无精选' in expect('已移出精选', 'c')
+        expect('Sample Paper', '1', 'k', 'Enter')
+        assert all(p.is_file() for p in paths)
         expect('Log', '?')
         expect('已执行 xdg-open', '?', 'p')
         wait_for(lambda: (root/'viewer').exists() and (root/'viewer').stat().st_size)
@@ -118,6 +128,8 @@ for _ in range(200):
         wait_for(lambda: len((root/'log').read_text().splitlines()) == 2)
         expect('本地精确搜索', '/')
         expect('精确 · test1', 'test1', 'Enter')
+        expect('已加入精选', 'c')
+        expect('已移出精选', 'c')
         expect('已执行 open', 'x')
         expect('keyword,embedding', 'r')
         expect('正在搜索', 'stall', 'Enter')
@@ -141,6 +153,29 @@ for _ in range(200):
         wait_for(lambda: len((root/'log').read_text().splitlines()) == 6)
         log = (root/'log').read_text().splitlines()
         assert log == [*map(str,paths),'test1','Sample Paper',str(paths[0]),str(root/'grab/alphaxiv/2401.12345/report.md')], log
+        assert db.execute('SELECT count(*) FROM works').fetchone() == (1,)  # g is temporary
+        screen = expect('已入库', 'i')
+        assert 'remote-cache' in screen and '未入库' not in screen and '★' not in screen, screen
+        expect('Favorite snow study', 'r', 'alphaxiv:2401.67890', 'Enter')
+        screen = expect('已入库 · 已精选', 'I')
+        assert '★ Favorite snow study' in screen, screen
+        cache = db.execute("SELECT work_id,origin FROM works WHERE status='remote-cache' ORDER BY origin").fetchall()
+        assert [o for _, o in cache] == ['remote:alphaxiv:2401.12345', 'remote:alphaxiv:2401.67890']
+        assert db.execute("SELECT work_id FROM tags WHERE tag='paperlit:favorite'").fetchall() == [(cache[1][0],)]
+        assert sp.run([exe, 'find', 'Favorite snow study'], env=env, capture_output=True).returncode == 3
+        assert sp.run([exe, 'find', 'Favorite snow study', '--all'], env=env, capture_output=True).returncode == 0
+        expect('Sample Paper', 'Escape')
+        screen = expect('1/1', '1', 'j', 'Enter')
+        assert '★ Favorite snow study' in screen, screen
+        expect('暂无精选', 'c')
+        expect('1/2', '1', 'j', 'Enter')
+        expect('已加入精选', 'c')
+        expect('已移出精选', 'c')
+        assert db.execute('SELECT * FROM tags').fetchall() == [('test1', 'unrelated')]
+        assert db.execute("SELECT work_id,origin FROM works WHERE status='remote-cache' ORDER BY origin").fetchall() == cache
+        assert db.execute("SELECT status FROM works WHERE work_id='test1'").fetchone() == ('curated',)
+        assert all(Path(p).is_file() for p, in db.execute('SELECT path FROM files'))
+        expect('Sample Paper', '1', 'k', 'k', 'Enter')
         tmux('resize-window','-x','54','-y','14')
         expect('Sample Paper', 'Escape')
         tmux('send-keys', 'q')
