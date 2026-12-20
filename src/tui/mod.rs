@@ -8,6 +8,7 @@ use crate::{
     config::Config,
     groups::{self, GroupSummary},
     remote,
+    versions::{self, Change},
 };
 use anyhow::{ensure, Context, Result};
 pub(crate) use commands::launch;
@@ -45,11 +46,13 @@ enum Overlay {
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
     Saved(usize, Box<Row>, Vec<String>),
+    Markdown(Change, versions::Changed),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JobKind {
     Search,
     Save(Save),
+    Markdown(Change),
 }
 struct Job {
     rx: Receiver<Result<Done>>,
@@ -112,10 +115,7 @@ impl App {
 
     fn browse(&mut self, shelf: usize) -> Result<()> {
         if let Some(job) = &self.job {
-            ensure!(
-                job.kind == JobKind::Search,
-                "等待抓取或入库完成后再切换文献库"
-            );
+            ensure!(job.kind == JobKind::Search, "等待写入完成后再切换文献库");
             self.job = None;
         }
         let rows = data::browse(&self.cfg, shelf, &self.groups)?;
@@ -180,6 +180,39 @@ impl App {
                 self.focus = Panel::Papers;
                 self.select(0)?;
             }
+            Done::Markdown(action, change) => {
+                for row in self.rows.iter_mut().filter(|r| r.id == change.work_id) {
+                    row.details.clear();
+                    row.files.clear();
+                }
+                if self.current().is_some_and(|row| row.id == change.work_id) {
+                    self.select(self.selected)?;
+                    self.file = self
+                        .current()
+                        .and_then(|r| {
+                            r.files
+                                .iter()
+                                .position(|(_, path)| Some(path) == change.current.as_ref())
+                        })
+                        .unwrap_or(0);
+                }
+                let label = if action == Change::Restore {
+                    "已恢复上个版本"
+                } else {
+                    "已根据 PDF 重新生成 MD"
+                };
+                let open = if change.current.is_some() {
+                    "m 打开"
+                } else {
+                    "原先无 MD"
+                };
+                let undo = if change.can_restore {
+                    " · U 恢复上版"
+                } else {
+                    ""
+                };
+                self.status = format!("{label} · {} · {open}{undo}", change.work_id);
+            }
             Done::Saved(i, row, warnings) => {
                 let cached = row.location == Location::Cache;
                 let label = if cached {
@@ -219,6 +252,16 @@ impl App {
         self.start(JobKind::Save(target), move |_| {
             let (row, warnings) = data::save(&cfg, &id, from, target)?;
             Ok(Done::Saved(index, Box::new(row), warnings))
+        })
+    }
+
+    fn markdown(&mut self, action: Change) -> Result<()> {
+        let row = self.current().context("请先选择一篇文献")?;
+        ensure!(row.location != Location::Remote, "请先缓存或入库");
+        let id = row.id.clone();
+        let cfg = self.cfg.clone();
+        self.start(JobKind::Markdown(action), move |_| {
+            Ok(Done::Markdown(action, versions::change(&cfg, &id, action)?))
         })
     }
 
@@ -430,6 +473,8 @@ impl App {
             Key::Char('i') => self.save(Save::Local)?,
             Key::Char('I') => self.save(Save::LocalFavorite)?,
             Key::Char('c') => self.toggle_favorite()?,
+            Key::Char('M') => self.markdown(Change::Regenerate)?,
+            Key::Char('U') => self.markdown(Change::Restore)?,
             Key::Esc => {
                 if self.job.as_ref().is_some_and(|j| j.kind == JobKind::Search) {
                     self.job = None;
@@ -493,7 +538,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         };
         match action {
             Ok(Action::Quit) if app.job.as_ref().is_some_and(|j| j.kind != JobKind::Search) => {
-                app.status = "等待抓取或入库完成，避免中断写入".into()
+                app.status = "等待后台任务完成，避免中断写入".into()
             }
             Ok(Action::Quit) => break,
             Ok(Action::Stay) => {}

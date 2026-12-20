@@ -52,6 +52,10 @@ def run(root, url):
                ALPHAXIV_WEB_URL=url, ALPHAXIV_API_URL=url, PAPERLIT_CURL='false',
                PAPERLIT_GRAB_DIR=str(root/'grab'), PATH=f'{root}:{os.environ["PATH"]}')
     env.pop('TMUX', None)
+    helper = root/'convert.py'
+    helper.write_text('print("## Page 1")\nprint("new full text " * 40)\n')
+    env['PAPERLIT_PDF2MD'] = str(helper)
+    env['PAPERLIT_PYTHON'] = sys.executable
     sp.run([exe, 'init'], env=env, check=True)
     sp.run([exe, 'group', 'add', 'Testing', '--description', 'isolated'], env=env, check=True)
     paths = [root / f'a ; {{id}} 你好.{ext}' for ext in ('pdf', 'md')]
@@ -212,6 +216,17 @@ for _ in range(200):
         assert db.execute('SELECT * FROM tags').fetchall() == [('test1', 'unrelated')]
         assert all(Path(p).is_file() for p, in db.execute('SELECT path FROM files'))
         expect('1/4', '1', 'k', 'Enter')
+        expect('精确 · test1', 'f', 'test1', 'Enter')
+        expect('已根据 PDF 重新生成 MD', 'M')
+        generated = Path(db.execute("SELECT path FROM files WHERE text_quality='regenerated'").fetchone()[0])
+        assert 'new full text' in generated.read_text() and paths[1].read_text() == 'fixture'
+        expect('已执行 open', 'm')
+        wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(generated))
+        expect('已恢复上个版本', 'U')
+        expect('已执行 open', 'm')
+        wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(paths[1]))
+        assert generated.is_file()
+        expect('没有可恢复的上个版本', 'U')
         tmux('resize-window','-x','54','-y','14')
         expect('Sample Paper', 'Escape')
         tmux('send-keys', 'q')

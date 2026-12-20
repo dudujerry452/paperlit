@@ -289,6 +289,12 @@ impl Row {
         parts.extend(w.venue);
         parts.extend(w.doi.map(|doi| format!("DOI: {doi}")));
         parts.extend(w.arxiv_id.map(|id| format!("arXiv: {id}")));
+        if w.files
+            .iter()
+            .any(|f| f.role == "md" && f.text_quality.as_deref() == Some("regenerated"))
+        {
+            parts.push("MD: 重新生成版 · U 恢复上版".into());
+        }
         self.groups = w.groups;
         if !self.groups.is_empty() {
             parts.push(format!("分组: {}", self.groups.join(" · ")));
@@ -300,17 +306,17 @@ impl Row {
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        self.files = w
-            .files
+        let mut files = w.files;
+        files.sort_by_key(crate::read::priority);
+        self.files = files
             .into_iter()
             .filter(|f| matches!(f.role.as_str(), "pdf" | "md" | "note" | "remote-report"))
             .map(|f| (f.role, f.path))
             .collect();
         self.files.sort_by_key(|(role, _)| match role.as_str() {
             "pdf" => 0,
-            "md" => 1,
-            "note" => 2,
-            _ => 3,
+            "md" | "remote-report" => 1,
+            _ => 2,
         });
         Ok(())
     }

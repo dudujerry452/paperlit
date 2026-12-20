@@ -78,6 +78,8 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "a  调整分组 · 未分组自动显示没有分组的本地文献".into(),
                 Line::from("打开").cyan().bold(),
                 "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
+                "M  根据 PDF 重新生成 MD 并切换（保留原件）".into(),
+                "U  恢复到上个版本（可逐次恢复）".into(),
             ];
             for cmd in &app.commands.custom {
                 lines.push(format!("{}  {}", cmd.key, cmd.label).into());
@@ -271,6 +273,10 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         match job.kind {
             JobKind::Save(Save::Cache) => "正在缓存…  可继续浏览".into(),
             JobKind::Save(_) => "正在入库…  可继续浏览".into(),
+            JobKind::Markdown(crate::versions::Change::Regenerate) => {
+                "正在根据 PDF 重新生成 MD…".into()
+            }
+            JobKind::Markdown(_) => "正在恢复上个版本…".into(),
             JobKind::Search => "正在搜索…  Esc 取消".into(),
         }
     } else if app.focus == Panel::Library && app.shelf >= SHELVES.len() {
@@ -284,7 +290,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     f.render_widget(Line::from(message).yellow(), status);
     let local = match app.focus {
         Panel::Library => "Enter 选库",
-        Panel::Files => "Enter 打开",
+        Panel::Files => "Enter 打开 · M 重生成 MD · U 恢复上版",
         Panel::Details => "↑↓ 滚动",
         Panel::Papers => {
             if app
@@ -293,11 +299,11 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             {
                 "g 缓存 · i 入本地库 · I 入库并精选"
             } else if app.current().is_some_and(|r| r.location == Location::Cache) {
-                "i 入本地库 · I 入库并精选 · c 星标"
+                "i 入本地库 · I 入库并精选 · c 星标 · M 重生成 MD · U 恢复上版"
             } else if app.current().is_some_and(|r| r.favorite) {
-                "c 移出精选 · a 分组"
+                "c 移出精选 · a 分组 · M 重生成 MD · U 恢复上版"
             } else {
-                "c 加入精选 · a 分组"
+                "c 加入精选 · a 分组 · M 重生成 MD · U 恢复上版"
             }
         }
     };
