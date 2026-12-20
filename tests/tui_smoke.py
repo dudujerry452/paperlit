@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess as sp
+import sys
 import tempfile
 import threading
 import time
@@ -11,7 +12,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Fixture(BaseHTTPRequestHandler):
+    pending = {s: threading.Event() for s in ('keyword', 'embedding')}
+    cancelled = {s: threading.Event() for s in pending}
+
     def do_GET(self):
+        if 'q=stall' in self.path:
+            source = self.path.split('?')[0].split('/')[-1]
+            self.pending[source].set()
+            self.connection.settimeout(5)
+            if self.connection.recv(1) == b'':
+                self.cancelled[source].set()
+            return
         if self.path.startswith(('/search/v2/paper/discover/embedding?', '/search/v2/paper/discover/keyword?')):
             body = json.dumps([{'paperId': '2401.12345', 'title': 'Fixture search result'}])
         elif self.path == '/overview/2401.12345.md':
@@ -30,6 +41,7 @@ class Fixture(BaseHTTPRequestHandler):
 def run(root, url):
     exe = Path(__file__).resolve().parents[1] / 'bin/paperlit'
     env = dict(os.environ, PAPERLIT_DATA=str(root), XDG_CONFIG_HOME=str(root),
+               PAPERLIT_CNKI_PYTHON=str(root/'cnki'),
                ALPHAXIV_WEB_URL=url, ALPHAXIV_API_URL=url, PAPERLIT_CURL='false',
                PAPERLIT_GRAB_DIR=str(root/'grab'), PATH=f'{root}:{os.environ["PATH"]}')
     env.pop('TMUX', None)
@@ -44,10 +56,37 @@ def run(root, url):
             db.execute("INSERT INTO files(file_id,work_id,role,path,sha256,bytes,added_at) VALUES (?, 'test1', ?, ?, 'fixture',7,1)", (role,role,str(file)))
     cfg = root/'paperlit/config.toml'
     cfg.parent.mkdir()
-    cfg.write_text('[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
+    cfg.write_text('pdf=["xdg-open","{path}"]\n[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
     sp.run([exe, 'remote', '--default', 'keyword,embedding'], env=env, check=True)
     (root/'open').write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$PAPERLIT_DATA/log"\n')
     (root/'open').chmod(0o755)
+    (root/'cnki').write_text('#!/bin/sh\nsleep 8 &\necho "$!" > "$PAPERLIT_DATA/child"\nwait\n')
+    (root/'cnki').chmod(0o755)
+    # A slow, noisy viewer should neither own the terminal nor block the next key.
+    (root/'xdg-open').write_text(f'#!{sys.executable}\n' + """
+import os, sys, time
+from pathlib import Path
+root = Path(os.environ['PAPERLIT_DATA'])
+assert all(os.readlink(f'/proc/self/fd/{fd}') == '/dev/null' for fd in range(3))
+print('viewer stdout')
+print('viewer stderr', file=sys.stderr)
+with (root/'log').open('a') as f:
+    print(sys.argv[1], file=f)
+(root/'viewer').write_text(str(os.getpid()))
+for _ in range(200):
+    if (root/'finished').exists():
+        (root/'survived').touch()
+        break
+    time.sleep(.05)
+""")
+    (root/'xdg-open').chmod(0o755)
+
+    def wait_for(condition):
+        for _ in range(100):
+            if condition():
+                return
+            time.sleep(.02)
+        raise AssertionError(f'timed out: {condition}')
 
     def tmux(*args, check=True):
         return sp.run(['tmux', '-S', str(root/'sock'), '-f', '/dev/null', *args],
@@ -67,15 +106,31 @@ def run(root, url):
         tmux('new-session', '-d', '-x', '115', '-y', '22', str(exe), 'tui')
         print(expect('Sample Paper'))
         expect('Log', '?')
-        expect('已执行 open', '?', 'p')
+        expect('已执行 xdg-open', '?', 'p')
+        wait_for(lambda: (root/'viewer').exists() and (root/'viewer').stat().st_size)
+        viewer = int((root/'viewer').read_text())
+        tui = int(tmux('display-message', '-p', '#{pane_pid}'))
+        assert os.getsid(viewer) != os.getsid(tui)
+        assert int(Path(f'/proc/{viewer}/stat').read_text().split()[3]) != tui
         expect('加入或移出', 'a')
         expect('已加入 Testing', 'Enter')
         expect('已执行 open', 'm')
+        wait_for(lambda: len((root/'log').read_text().splitlines()) == 2)
         expect('本地精确搜索', '/')
         expect('精确 · test1', 'test1', 'Enter')
         expect('已执行 open', 'x')
         expect('keyword,embedding', 'r')
-        screen = expect('Fixture search result', 'demo', 'Enter')
+        expect('正在搜索', 'stall', 'Enter')
+        assert all(event.wait(2) for event in Fixture.pending.values())
+        expect('已取消搜索', 'Escape')
+        assert all(event.wait(2) for event in Fixture.cancelled.values())
+        expect('远端 · cnki ·', 'r', *(['Tab'] * 6))
+        expect('正在搜索', 'stall', 'Enter')
+        wait_for(lambda: (root/'child').exists() and (root/'child').stat().st_size)
+        descendant = int((root/'child').read_text())
+        expect('已取消搜索', 'Escape')
+        wait_for(lambda: not Path(f'/proc/{descendant}').exists())
+        screen = expect('Fixture search result', 'r', 'demo', 'Enter')
         assert '1 条结果' in screen and 'keyword:' in screen and 'embedding:' in screen, screen
         expect('远端 · keyword ·', 'r', 'Tab')
         expect('远端 · embedding ·', 'Tab')
@@ -83,6 +138,7 @@ def run(root, url):
         print(expect('embedding · second', 'second', 'Enter'))
         expect('report.md', 'g')
         expect('已执行 open', 'Enter')
+        wait_for(lambda: len((root/'log').read_text().splitlines()) == 6)
         log = (root/'log').read_text().splitlines()
         assert log == [*map(str,paths),'test1','Sample Paper',str(paths[0]),str(root/'grab/alphaxiv/2401.12345/report.md')], log
         tmux('resize-window','-x','54','-y','14')
@@ -94,6 +150,8 @@ def run(root, url):
             time.sleep(0.04)
         else:
             raise AssertionError('q did not exit')
+        (root/'finished').touch()
+        wait_for(lambda: (root/'survived').exists())
     finally:
         tmux('kill-server',check=False)  # only this test's isolated socket
 

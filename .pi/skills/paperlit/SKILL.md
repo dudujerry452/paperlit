@@ -104,6 +104,8 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 
 新版 `remote --source openalex,pubmed` 可并行查指定来源，`--source all` 包含需人工验证的知网。无参数时使用当前偏好，出厂值 keyword。只在用户明确要求改变持久偏好时使用 `remote --default`。看标准错误中的来源状态，部分失败不能当成该来源没有文献。多源命中时，`matched_sources` 可查各来源可用编号；按指定 `source:id` 取一篇即可。
 
+支持每源时限的版本中，`remote` 单源、多源和编号详情都限时：知网 30 秒（含人工验证），其他来源 15 秒。`timeout` 是请求失败，不是该来源无结果；仍保留其他来源命中。`grab` 不套用搜索时限。
+
 ### 知网（CNKI）
 
 本地无匹配后，NixOS 安装版从 v0.3.0 起可直接使用 `paperlit remote --source cnki "关键词或题名" --json`。在开发仓库的 `nix develop .#cnki` 环境使用 `bin/paperlit remote --source cnki "关键词或题名" --json`。有知网期刊官网文章 URL 时可直接用 `remote <URL>` 获取稳定编号；`grab cnki:<id>` 仍是临时文件。区分主站拒绝访问、人工验证、无结果。验证码由用户在弹窗中完成，命令等待并自动恢复，不另开同一批请求。不要展示临时签名链接或会话文件。旧版系统命令可能没有此来源。

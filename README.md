@@ -94,7 +94,9 @@ cargo fmt --check
 | `a` | 选择已有分组，Enter 加入或移出当前文献 |
 | `?`、`Esc`、`R`、`q` | 帮助、关闭弹窗或返回、刷新文献库、退出 |
 
-搜索期间可按 Esc 丢弃结果。抓取期间仍可浏览当前列表，为避免留下后台下载进程，需等抓取结束后再切库或退出。
+“精选文献”按 `status=curated` 筛选，再按规范化标题排序，不是推荐榜。本地导入默认精选；远端普通 `promote` 仅进入缓存，显式 `curate` 或 `promote --curate` 后才进精选。分组不改变状态。
+
+远端搜索时按 Esc 会终止本次查询的所有来源，保留原列表，可立即再搜；本地查询按 Esc 丢弃结果。抓取期间仍可浏览当前列表，为避免留下后台下载进程，需等抓取结束后再切库或退出。
 
 配置文件：`$XDG_CONFIG_HOME/paperlit/config.toml`，默认 `~/.config/paperlit/config.toml`。无需配置时 PDF 和 Markdown 都执行 `open <路径>`。命令须是 PATH 上的可执行文件或明确路径，不读取 shell 别名。Linux 没有 `open` 时可这样配置：
 
@@ -108,7 +110,7 @@ label = "编辑选中附件"
 args = ["vim", "{path}"]
 ```
 
-`{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。命令运行期间让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。
+`{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。用 `xdg-open` 或 `open` 打开附件时，启动器在独立会话中静默运行，不切出界面，退出 paperlit 也不会关闭阅读器。界面只确认启动器启动，不等待阅读器返回。其他打开命令和自定义快捷键仍让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。
 
 ## 命令
 
@@ -261,7 +263,8 @@ bin/paperlit remote --default keyword
 ```
 
 - `--source` 只影响本次；`--default` 只保存偏好，不做远程请求。写入 `$XDG_CONFIG_HOME/paperlit/config.toml`（默认 `~/.config/paperlit/config.toml`）的顶层 `remote_source`，不重写其他字段和注释。配置为符号链接时请在其管理端设置。旧版 TUI 可能不认识该键，请使用新版。终端界面按 `r` 从偏好起步，Tab 切换。明确的文献编号仍按编号查详情，不会广播。
-- `all` 只能单独使用，依次轮取 keyword、openalex、biorxiv、pubmed、cnki 的候选。请求并行发出；bioRxiv 检索实际通过 OpenAlex 的来源过滤。alphaXiv 的语义策略 `embedding` 要单独指定或加入逗号列表。知网可能阻塞等待人工验证，若无需知网可选 `keyword,openalex,biorxiv,pubmed`。
+- `all` 只能单独使用，依次轮取 keyword、openalex、biorxiv、pubmed、cnki 的候选。请求并行发出；bioRxiv 检索实际通过 OpenAlex 的来源过滤。alphaXiv 的语义策略 `embedding` 要单独指定或加入逗号列表。若无需知网可选 `keyword,openalex,biorxiv,pubmed`。
+- 命令行和终端界面的远端查询（含单源、组合、`all` 和按编号查详情）按来源独立计时：知网固定 30 秒，其余固定 15 秒。重试、后续请求和人工验证共用这段时间。超时仅停止对应来源，标记 `timeout`，保留其他来源的结果。下载和临时抓取不受搜索时限影响。
 - 每源最多请求 `--limit` 条；合并后全局最多保留 `--limit` 条。优先比对来源编号、DOI、无版本号 arXiv 编号，必要时才使用规范化题名、首位作者和年份。优先来源取决于指定顺序而非网速。JSON 数组中的 `matched_sources` 保留各次命中的 strategy、source 和 id；`grab` 仍按一个 `source:id` 抓取，不会自动批量下载。
 - 各源的候选数、耗时或错误写到标准错误，不混入 JSON。部分失败且有命中返回 0；全空且无错误返回 3；失败且无可用结果返回 5。详细记录见[来源实测](docs/remote-availability.md)。
 
@@ -277,7 +280,7 @@ bin/paperlit remote 'https://flsy.cbpt.cnki.net/portal/journal/portal/client/pap
 bin/paperlit grab cnki:flsy.13f747e4f842b9f01600e2a6ad2a1252 --json
 ```
 
-- 主站按关键词或题名检索首页。使用返回的 `cnki:<id>` 获取详情，不要自行构造编号。平时浏览器在后台运行；出现人机验证，命令会阻塞，等待你在 Chromium 窗口中完成验证，成功后自动继续，不需要终端回车。关闭窗口可取消。没有图形桌面时无法交互。普通 HTTP 403 并不等于有验证码，拒绝访问不会自动反复尝试。
+- 主站按关键词或题名检索首页。使用返回的 `cnki:<id>` 获取详情，不要自行构造编号。平时浏览器在后台运行；出现人机验证，请在 Chromium 窗口中完成验证，成功后自动继续，不需要终端回车。远端查询不会为验证额外延长 30 秒时限。关闭窗口可取消。没有图形桌面时无法交互。普通 HTTP 403 并不等于有验证码，拒绝访问不会自动反复尝试。
 - 期刊官网（`*.cbpt.cnki.net`）文章链接也能直接用于 `remote`、`grab` 和显式 `promote`。有公开 PDF 时优先使用。记录已知的官网映射；主站题名、作者列表、期刊均相同且只对应一篇时优先返回官网编号。未知官网链接不会凭期刊名猜测。公开 PDF 不可用时，机构入口只尝试明确的「PDF下载」按钮，不处理购买。请先确认机构允许该用途。
 - 主站有稳定编号时沿用库代码、库名和文件名；只有临时链接时用 `kns-…` 本机索引，不把签名链接放进结果或数据库；过期、清理缓存或换机器后需重新检索。会话、临时链接和官网映射单独保存在 `$XDG_CACHE_HOME/paperlit/cnki/`（默认 `~/.cache/paperlit/cnki/`），仅供本人使用，不要同步或提交。只读指不写 catalog，不代表不留浏览器缓存。
 - Python 适配器随 Rust 二进制内嵌。非 Nix 环境将 `PAPERLIT_CNKI_PYTHON` 指向装有 BeautifulSoup、requests、pdfminer.six、Playwright 和配套 Chromium 的 Python 解释器。Markdown 转换仍使用原有 helper。

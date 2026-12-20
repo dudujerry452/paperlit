@@ -65,3 +65,17 @@ OpenAlex 和 PubMed 各返回 10 条候选，合并后保留 10 条，其中两�
 `python3 tests/tui_smoke.py`
 
 Release 终端测试通过。隔离配置下保存两个来源，检查实际终端内的并行检索、合并结果、Tab 切换和临时抓取。
+
+## 每源时限与取消
+
+`target/debug/paperlit remote --source all 'Stochastic reconstruction of the microstructure of equilibrium form snow and computation of effective elastic properties' --limit 30 --json`
+
+使用已安装版的知网 Python 和浏览器、独立缓存。前四源用时 1.6–2.5 秒；知网触发人工验证，14.5 秒时报告结果表解析失败，并非超时。[REMOTE·openalex] `10.3189/002214310792447770` 排合并结果第 2，单查 OpenAlex 第 1，未入库。旧逻辑等待每个来源结束，且验证循环没有截止时间。原来的 Esc 只丢弃接收端。
+
+`python3 tests/remote_timeout.py`
+
+用本地服务器和模拟知网进程并发测试。普通来源约 15 秒断开连接，知网约 30 秒停止并清理子进程；单源失败退出 5，all 在约 30 秒返回其他来源命中，退出 0。
+
+`python3 tests/tui_smoke.py`
+
+在隔离的 tmux 会话检查 Esc 后两个挂起连接均关闭、知网模拟子进程退出、可立即再搜。模拟 xdg-open 检查三个标准流、父进程和会话，并确认退出 paperlit 后仍在运行。
