@@ -7,12 +7,12 @@ mod view;
 use crate::{
     config::Config,
     groups::{self, GroupSummary},
-    remote::{self, GrabResult},
+    remote,
 };
 use anyhow::{ensure, Context, Result};
 pub(crate) use commands::launch;
 use commands::Commands;
-use data::{Row, Search, SHELVES};
+use data::{Location, Row, Save, Search, SHELVES};
 use ratatui::{
     crossterm::{
         event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers},
@@ -44,14 +44,12 @@ enum Overlay {
 }
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
-    Grab(Box<GrabResult>, Vec<String>),
-    Imported(String, Box<Row>, Vec<String>),
+    Saved(usize, Box<Row>, Vec<String>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JobKind {
     Search,
-    Grab,
-    Import,
+    Save(Save),
 }
 struct Job {
     rx: Receiver<Result<Done>>,
@@ -182,28 +180,31 @@ impl App {
                 self.focus = Panel::Papers;
                 self.select(0)?;
             }
-            Done::Imported(remote_id, row, warnings) => {
-                let label = if row.favorite {
-                    "已入库 · 已精选"
+            Done::Saved(i, row, warnings) => {
+                let cached = row.location == Location::Cache;
+                let label = if cached {
+                    "已存入远端缓存 · i 加入本地文献库"
+                } else if row.favorite {
+                    "已入本地文献库 · 已精选"
                 } else {
-                    "已入库"
+                    "已入本地文献库"
                 };
                 self.status = format!("{label}  {}  {}", row.id, warnings.join("; "));
-                if let Some(i) = self.rows.iter().position(|r| r.remote && r.id == remote_id) {
+                // Browsing can move the selection, but saves lock the result list.
+                if self.results.is_none() && self.shelf == data::CACHE && !cached {
+                    self.rows.remove(i);
+                    self.select(if i < self.selected {
+                        self.selected - 1
+                    } else {
+                        self.selected
+                    })?;
+                } else {
                     self.rows[i] = *row;
                     if self.selected == i {
                         self.select(i)?;
-                    }
-                }
-            }
-            Done::Grab(grab, warnings) => {
-                let id = format!("{}:{}", grab.source, grab.id);
-                self.status = format!("临时抓取 · 未入库  {id}  {}", warnings.join("; "));
-                if let Some(i) = self.rows.iter().position(|row| row.remote && row.id == id) {
-                    self.rows[i].attach(*grab);
-                    if self.selected == i {
-                        self.file = 0;
-                        self.focus = Panel::Files;
+                        if cached && !self.rows[i].files.is_empty() {
+                            self.focus = Panel::Files;
+                        }
                     }
                 }
             }
@@ -211,25 +212,13 @@ impl App {
         Ok(())
     }
 
-    fn grab(&mut self) -> Result<()> {
-        let row = self.current().context("请选择远端结果")?;
-        ensure!(row.remote, "仅可抓取远端结果 · r 远端搜索");
-        let id = row.id.clone();
-        self.start(JobKind::Grab, move |_| {
-            let mut warnings = vec![];
-            let grab = remote::grab_with_warnings(&id, None, |msg| warnings.push(msg))?;
-            Ok(Done::Grab(Box::new(grab), warnings))
-        })
-    }
-
-    fn import(&mut self, favorite: bool) -> Result<()> {
-        let row = self.current().context("请选择远端结果")?;
-        ensure!(row.remote, "文献已入库 · c 切换精选");
-        let id = row.id.clone();
+    fn save(&mut self, target: Save) -> Result<()> {
+        let row = self.current().context("请先选择一篇文献")?;
+        let (index, id, from) = (self.selected, row.id.clone(), row.location);
         let cfg = self.cfg.clone();
-        self.start(JobKind::Import, move |_| {
-            let (row, warnings) = data::import(&cfg, &id, favorite)?;
-            Ok(Done::Imported(id, Box::new(row), warnings))
+        self.start(JobKind::Save(target), move |_| {
+            let (row, warnings) = data::save(&cfg, &id, from, target)?;
+            Ok(Done::Saved(index, Box::new(row), warnings))
         })
     }
 
@@ -239,7 +228,10 @@ impl App {
             .rows
             .get_mut(self.selected)
             .context("请选择已入库文献")?;
-        ensure!(!row.remote, "远端结果请按 I 入库并精选");
+        ensure!(
+            row.location != Location::Remote,
+            "请先按 g 缓存，或按 I 入库并精选"
+        );
         let favorite = !row.favorite;
         data::set_favorite(&self.cfg, &row.id, favorite)?;
         row.favorite = favorite;
@@ -423,7 +415,8 @@ impl App {
             Key::Char('a') => {
                 ensure!(self.job.is_none(), "任务进行中");
                 ensure!(
-                    self.current().is_some_and(|r| !r.remote),
+                    self.current()
+                        .is_some_and(|r| r.location != Location::Remote),
                     "请选择已入库文献"
                 );
                 ensure!(
@@ -433,8 +426,9 @@ impl App {
                 self.overlay = Some(Overlay::Membership(0));
             }
             Key::Char('R') => self.refresh()?,
-            Key::Char('g') => self.grab()?,
-            Key::Char(c @ ('i' | 'I')) => self.import(c == 'I')?,
+            Key::Char('g') => self.save(Save::Cache)?,
+            Key::Char('i') => self.save(Save::Local)?,
+            Key::Char('I') => self.save(Save::LocalFavorite)?,
             Key::Char('c') => self.toggle_favorite()?,
             Key::Esc => {
                 if self.job.as_ref().is_some_and(|j| j.kind == JobKind::Search) {

@@ -1,4 +1,7 @@
-use super::{data::FAVORITES, App, JobKind, Overlay, Panel, Search, SHELVES};
+use super::{
+    data::{Location, Save, FAVORITES, UNGROUPED},
+    App, JobKind, Overlay, Panel, Search, SHELVES,
+};
 use ratatui::{
     layout::{Constraint as C, Layout, Rect},
     style::{Color, Style, Stylize},
@@ -68,11 +71,11 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "Enter  选文献库 / 查看附件 / 打开附件 · R  刷新文献库".into(),
                 "Esc  返回或取消查询 · q  退出 · ?  帮助".into(),
                 Line::from("检索").cyan().bold(),
-                "/  本地精确 · s  本地语义 · r  远端（Tab 切换来源）".into(),
-                "g  抓取选中远端结果到临时目录，不入库".into(),
-                "i  入远端缓存 · I  入远端缓存并精选".into(),
+                "f 或 /  本地精确 · s  本地语义 · r  远端（Tab 切换来源）".into(),
+                "g  存入远端缓存，不进入本地搜索".into(),
+                "i  远端结果或缓存入本地文献库 · I  同时加星".into(),
                 "c  加入或移出精选（不改变搜索范围，不删文献）".into(),
-                "a  加入或移出已有分组（仅已入库文献）".into(),
+                "a  调整分组 · 未分组自动显示没有分组的本地文献".into(),
                 Line::from("打开").cyan().bold(),
                 "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
             ];
@@ -202,7 +205,9 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                     let hint = if app.results.is_some() {
                         "没有结果 · Esc 返回"
                     } else if app.shelf == FAVORITES {
-                        "暂无精选 · 在全部文献中按 c 加入精选"
+                        "暂无精选 · 在本地文献库或远端缓存中按 c 加入精选"
+                    } else if app.shelf == UNGROUPED {
+                        "暂无未分组的本地文献"
                     } else {
                         "暂无文献 · / 本地搜索 · r 远端搜索"
                     };
@@ -239,8 +244,8 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             Panel::Files => {
                 if let Some(row) = app.current() {
                     if row.files.is_empty() {
-                        let hint = if row.remote {
-                            "g 临时抓取 · 不入库"
+                        let hint = if row.location == Location::Remote {
+                            "g 缓存 · i 入本地库"
                         } else {
                             "暂无 PDF 或 Markdown"
                         };
@@ -264,8 +269,8 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         app.status.clone()
     } else if let Some(job) = &app.job {
         match job.kind {
-            JobKind::Grab => "正在抓取…  可继续浏览".into(),
-            JobKind::Import => "正在入库…  可继续浏览".into(),
+            JobKind::Save(Save::Cache) => "正在缓存…  可继续浏览".into(),
+            JobKind::Save(_) => "正在入库…  可继续浏览".into(),
             JobKind::Search => "正在搜索…  Esc 取消".into(),
         }
     } else if app.focus == Panel::Library && app.shelf >= SHELVES.len() {
@@ -282,8 +287,13 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         Panel::Files => "Enter 打开",
         Panel::Details => "↑↓ 滚动",
         Panel::Papers => {
-            if app.current().is_some_and(|r| r.remote) {
-                "i 入库 · I 入库并精选 · g 抓取"
+            if app
+                .current()
+                .is_some_and(|r| r.location == Location::Remote)
+            {
+                "g 缓存 · i 入本地库 · I 入库并精选"
+            } else if app.current().is_some_and(|r| r.location == Location::Cache) {
+                "i 入本地库 · I 入库并精选 · c 星标"
             } else if app.current().is_some_and(|r| r.favorite) {
                 "c 移出精选 · a 分组"
             } else {
@@ -291,6 +301,6 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             }
         }
     };
-    f.render_widget(Line::from(format!(" {local} · ? 帮助 · q 退出 · Tab 切换 · / 精确 · s 语义 · r 远端 · o 打开 · p PDF · m MD")).cyan(),hints);
+    f.render_widget(Line::from(format!(" {local} · ? 帮助 · q 退出 · Tab 切换 · f 精确 · s 语义 · r 远端 · o 打开 · p PDF · m MD")).cyan(),hints);
     overlay(f, app);
 }

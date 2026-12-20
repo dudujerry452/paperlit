@@ -9,7 +9,7 @@ use crate::{
     groups::{self, GroupSummary},
     model::Hit,
     query::{self, FindOptions},
-    remote::{self, GrabResult, RemoteOptions, RemoteResult},
+    remote::{self, RemoteOptions, RemoteResult},
     semantic::{self, SearchOptions},
 };
 
@@ -83,8 +83,25 @@ pub(super) fn groups(cfg: &Config) -> Result<Vec<GroupSummary>> {
     Ok(vec![])
 }
 
-pub(super) const SHELVES: [&str; 3] = ["全部文献", "精选文献", "远端缓存"];
+pub(super) const SHELVES: [&str; 4] = ["本地文献库", "精选文献", "远端缓存", "未分组"];
 pub(super) const FAVORITES: usize = 1;
+pub(super) const CACHE: usize = 2;
+pub(super) const UNGROUPED: usize = 3;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Location {
+    Remote,
+    Cache,
+    #[default]
+    Local,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Save {
+    Cache,
+    Local,
+    LocalFavorite,
+}
 
 // This tag is independent of works.status, origin and the search indexes.
 const FAVORITE_TAG: &str = "paperlit:favorite";
@@ -120,10 +137,23 @@ pub(super) fn set_favorite(cfg: &Config, id: &str, favorite: bool) -> Result<()>
     Ok(())
 }
 
-pub(super) fn import(cfg: &Config, remote_id: &str, favorite: bool) -> Result<(Row, Vec<String>)> {
+pub(super) fn save(
+    cfg: &Config,
+    id: &str,
+    from: Location,
+    target: Save,
+) -> Result<(Row, Vec<String>)> {
     let mut warnings = vec![];
-    let work = remote::promote_with_warnings(cfg, remote_id, false, |msg| warnings.push(msg))?;
-    if favorite {
+    let work = match (from, target) {
+        (Location::Remote, _) => {
+            remote::promote_with_warnings(cfg, id, target != Save::Cache, |msg| warnings.push(msg))?
+        }
+        // A cache row already has a work_id and attachments. Never re-fetch them.
+        (Location::Cache, Save::Local | Save::LocalFavorite) => remote::curate(cfg, id)?,
+        (Location::Cache, Save::Cache) => anyhow::bail!("已在远端缓存 · i 加入本地文献库"),
+        (Location::Local, _) => anyhow::bail!("已在本地文献库 · c 切换精选"),
+    };
+    if target == Save::LocalFavorite {
         set_favorite(cfg, &work.work_id, true)
             .with_context(|| format!("已入库 {}，但未能加入精选", work.work_id))?;
     }
@@ -131,6 +161,7 @@ pub(super) fn import(cfg: &Config, remote_id: &str, favorite: bool) -> Result<(R
         id: work.work_id,
         title: work.title,
         year: work.year,
+        location: Location::from_status(&work.status),
         ..Default::default()
     };
     let conn = db::open_optional_readonly(&cfg.db_path())?.context("文献库未初始化")?;
@@ -143,21 +174,28 @@ pub(super) fn browse(cfg: &Config, shelf: usize, groups: &[GroupSummary]) -> Res
         return Ok(vec![]);
     };
     let (filter, arg) = match shelf {
-        0 | FAVORITES => ("status != ?1", "archived"),
-        2 => ("status = ?1", "remote-cache"),
+        UNGROUPED if db::table_exists(&conn, "work_groups")? => (
+            "status = ?1 AND NOT EXISTS (SELECT 1 FROM work_groups wg WHERE wg.work_id=works.work_id)",
+            "curated",
+        ),
+        // Before the groups migration every local work is ungrouped.
+        0 | UNGROUPED => ("status = ?1", "curated"),
+        FAVORITES => ("status != ?1", "archived"),
+        CACHE => ("status = ?1", "remote-cache"),
         i => (
             "work_id IN (SELECT work_id FROM work_groups WHERE group_id=?1)",
             groups[i - SHELVES.len()].group_id.as_str(),
         ),
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT work_id,title,year FROM works WHERE {filter} ORDER BY title_norm,work_id"
+        "SELECT work_id,title,year,status FROM works WHERE {filter} ORDER BY title_norm,work_id"
     ))?;
     let rows = stmt.query_map([arg], |r| {
         Ok(Row {
             id: r.get(0)?,
             title: r.get(1)?,
             year: r.get(2)?,
+            location: Location::from_status(&r.get::<_, String>(3)?),
             ..Default::default()
         })
     })?;
@@ -169,12 +207,22 @@ pub(super) fn browse(cfg: &Config, shelf: usize, groups: &[GroupSummary]) -> Res
     Ok(rows)
 }
 
+impl Location {
+    fn from_status(status: &str) -> Self {
+        if status == "remote-cache" {
+            Self::Cache
+        } else {
+            Self::Local
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Row {
     pub id: String,
     pub title: String,
     pub year: Option<i64>,
-    pub remote: bool,
+    pub location: Location,
     pub favorite: bool,
     pub note: String,
     pub details: String,
@@ -219,7 +267,7 @@ impl Row {
             id: format!("{}:{}", r.source, r.id),
             title: r.title,
             year: r.year,
-            remote: true,
+            location: Location::Remote,
             details: parts.join("\n"),
             note: body.join("\n\n"),
             ..Default::default()
@@ -227,7 +275,7 @@ impl Row {
     }
 
     pub fn load(&mut self, cfg: &Config) -> Result<()> {
-        if self.remote || !self.details.is_empty() {
+        if self.location == Location::Remote || !self.details.is_empty() {
             return Ok(());
         }
         let conn = db::open_optional_readonly(&cfg.db_path())?.context("文献库未初始化")?;
@@ -244,6 +292,8 @@ impl Row {
         self.groups = w.groups;
         if !self.groups.is_empty() {
             parts.push(format!("分组: {}", self.groups.join(" · ")));
+        } else if w.status == "curated" {
+            parts.push("分组: 未分组".into());
         }
         self.details = parts
             .into_iter()
@@ -263,16 +313,5 @@ impl Row {
             _ => 3,
         });
         Ok(())
-    }
-
-    pub fn attach(&mut self, grab: GrabResult) {
-        self.files.clear();
-        if let Some(path) = grab.pdf {
-            self.files.push(("pdf".into(), path));
-        }
-        if let Some(path) = grab.md {
-            self.files.push(("md".into(), path));
-        }
-        self.files.push(("remote-report".into(), grab.report));
     }
 }

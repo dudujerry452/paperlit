@@ -12,10 +12,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Fixture(BaseHTTPRequestHandler):
+    lookups = []
     pending = {s: threading.Event() for s in ('keyword', 'embedding')}
     cancelled = {s: threading.Event() for s in pending}
 
     def do_GET(self):
+        if self.path.startswith('/overview/'):
+            self.lookups.append(self.path)
         if 'q=stall' in self.path:
             source = self.path.split('?')[0].split('/')[-1]
             self.pending[source].set()
@@ -25,6 +28,8 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if self.path.startswith(('/search/v2/paper/discover/embedding?', '/search/v2/paper/discover/keyword?')):
             body = json.dumps([{'paperId': '2401.12345', 'title': 'Fixture search result'}])
+        elif self.path == '/overview/2401.54321.md':
+            body = '# Fresh mountain geometry\n\nShort abstract.'
         elif self.path == '/overview/2401.67890.md':
             body = '# Favorite snow study\n\nAnother short abstract.'
         elif self.path == '/overview/2401.12345.md':
@@ -148,34 +153,65 @@ for _ in range(200):
         expect('远端 · embedding ·', 'Tab')
         # Wait for completion, not the identical title left over from the first query.
         print(expect('embedding · second', 'second', 'Enter'))
-        expect('report.md', 'g')
+        # g persists a cache row; it does not enter the local shelf or f.
+        screen = expect('已存入远端缓存', 'g')
+        assert 'remote-cache' in screen and '未入库' not in screen, screen
         expect('已执行 open', 'Enter')
         wait_for(lambda: len((root/'log').read_text().splitlines()) == 6)
         log = (root/'log').read_text().splitlines()
-        assert log == [*map(str,paths),'test1','Sample Paper',str(paths[0]),str(root/'grab/alphaxiv/2401.12345/report.md')], log
-        assert db.execute('SELECT count(*) FROM works').fetchone() == (1,)  # g is temporary
-        screen = expect('已入库', 'i')
-        assert 'remote-cache' in screen and '未入库' not in screen and '★' not in screen, screen
-        expect('Favorite snow study', 'r', 'alphaxiv:2401.67890', 'Enter')
-        screen = expect('已入库 · 已精选', 'I')
-        assert '★ Favorite snow study' in screen, screen
-        cache = db.execute("SELECT work_id,origin FROM works WHERE status='remote-cache' ORDER BY origin").fetchall()
-        assert [o for _, o in cache] == ['remote:alphaxiv:2401.12345', 'remote:alphaxiv:2401.67890']
-        assert db.execute("SELECT work_id FROM tags WHERE tag='paperlit:favorite'").fetchall() == [(cache[1][0],)]
-        assert sp.run([exe, 'find', 'Favorite snow study'], env=env, capture_output=True).returncode == 3
-        assert sp.run([exe, 'find', 'Favorite snow study', '--all'], env=env, capture_output=True).returncode == 0
+        report = root/'remote/alphaxiv/2401.12345.md'
+        assert log == [*map(str,paths),'test1','Sample Paper',str(paths[0]),str(report)], log
+        assert report.is_file() and not (root/'grab').exists()
+        origin = 'remote:alphaxiv:2401.12345'
+        cached = db.execute("SELECT work_id FROM works WHERE origin=? AND status='remote-cache'", (origin,)).fetchone()[0]
+        files = db.execute('SELECT file_id,path FROM files WHERE work_id=?', (cached,)).fetchall()
+        assert files
+        assert 'Fixture search result' not in expect('Sample Paper', 'Escape')
+        expect('0 条结果', 'f', 'Fixture search result', 'Enter')
         expect('Sample Paper', 'Escape')
-        screen = expect('1/1', '1', 'j', 'Enter')
+        expect('暂无未分组', '1', 'j', 'j', 'j', 'Enter')
+        expect('Fixture search result', '1', 'k', 'Enter')
+        expect('已加入精选', 'c')
+        assert db.execute("SELECT status FROM works WHERE work_id=?", (cached,)).fetchone() == ('remote-cache',)
+
+        # Converting a saved cache entry reuses its ID and files without another request.
+        before = Fixture.lookups.copy()
+        screen = expect('已入本地文献库 · 已精选', 'i')
+        assert '0/0' in screen and Fixture.lookups == before, screen
+        assert db.execute("SELECT work_id FROM works WHERE origin=? AND status='curated'", (origin,)).fetchone() == (cached,)
+        assert db.execute('SELECT file_id,path FROM files WHERE work_id=?', (cached,)).fetchall() == files
+        screen = expect('精确 · Fixture search result', 'f', 'Fixture search result', 'Enter')
+        assert '1 条结果' in screen and '★ Fixture search result' in screen, screen
+        expect('已移出精选', 'c')
+        expect('0/0', 'Escape')
+
+        # Ungrouped is a view, not a membership. Removing the last group restores it.
+        screen = expect('Fixture search result', '1', 'j', 'Enter')
+        assert '1/1' in screen and 'Sample Paper' not in screen, screen
+        expect('暂无未分组', 'a', 'Enter')
+        expect('Fixture search result', '1', 'j', 'Enter')
+        expect('已移出 Testing', 'a', 'Enter')
+        expect('Fixture search result', '1', 'k', 'Enter')
+        assert db.execute('SELECT count(*) FROM groups').fetchone() == (1,)
+
+        # Direct i and I both enter f immediately; only I adds a star.
+        expect('Fresh mountain geometry', 'r', 'alphaxiv:2401.54321', 'Enter')
+        screen = expect('已入本地文献库', 'i')
+        assert '★' not in screen and '分组: 未分组' in screen, screen
+        assert '1 条结果' in expect('精确 · Fresh mountain', 'f', 'Fresh mountain', 'Enter')
+        expect('Favorite snow study', 'r', 'alphaxiv:2401.67890', 'Enter')
+        screen = expect('已入本地文献库 · 已精选', 'I')
+        assert '★ Favorite snow study' in screen, screen
+        assert '1 条结果' in expect('精确 · Favorite snow', 'f', 'Favorite snow', 'Enter')
+        assert db.execute("SELECT count(*) FROM works WHERE status='curated'").fetchone() == (4,)
+        assert sp.run([exe, 'find', 'Favorite snow study'], env=env, capture_output=True).returncode == 0
+        expect('1/3', 'Escape')
+        screen = expect('1/1', '1', 'k', 'k', 'Enter')
         assert '★ Favorite snow study' in screen, screen
         expect('暂无精选', 'c')
-        expect('1/2', '1', 'j', 'Enter')
-        expect('已加入精选', 'c')
-        expect('已移出精选', 'c')
         assert db.execute('SELECT * FROM tags').fetchall() == [('test1', 'unrelated')]
-        assert db.execute("SELECT work_id,origin FROM works WHERE status='remote-cache' ORDER BY origin").fetchall() == cache
-        assert db.execute("SELECT status FROM works WHERE work_id='test1'").fetchone() == ('curated',)
         assert all(Path(p).is_file() for p, in db.execute('SELECT path FROM files'))
-        expect('Sample Paper', '1', 'k', 'k', 'Enter')
+        expect('1/4', '1', 'k', 'Enter')
         tmux('resize-window','-x','54','-y','14')
         expect('Sample Paper', 'Escape')
         tmux('send-keys', 'q')

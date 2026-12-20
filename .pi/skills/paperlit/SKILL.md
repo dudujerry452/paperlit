@@ -159,7 +159,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - PDF 下载失败不阻断入库，但会 warning；不要因此声称有全文。
 - `origin` 永远保留 `remote:<source>:<id>`，curate 也不改写。
 - 普通 promote 后仍是 `remote-cache`；显式转为 `curated` 后，远端来源的文献才标为 `[LOCAL·promoted]`。
-- 终端界面的“精选文献”仅指手动星标，不代表 `curated`。按 `i` 入缓存，`I` 入缓存并加星，`c` 切换库内文献星标。加星不改变默认检索范围，不能据此自动执行 curate。
+- 终端界面的“精选文献”仅指手动星标，不代表 `curated`。终端界面按 `g` 存远端缓存（不同于命令行 `grab`），`i` 将远端结果或缓存正式入库，`I` 入库并加星，`c` 切换星标。“未分组”是无分组的本地文献视图。加星不改变默认检索范围，不能据此自动执行 curate。
 - 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`。
 
 ## 6. 输出契约
