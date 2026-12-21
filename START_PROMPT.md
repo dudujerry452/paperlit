@@ -87,3 +87,11 @@
 
 - 当前 PDF 优先用 `scripts/pdf_native/`，MarkItDown 作为后备。不要把独立 pdf-test 的运行目录当成部署依赖。
 - `regen-md` 和 `restore-md` 是显式写操作。验证时使用隔离目录，参见 `docs/pdf-native.md`。
+
+## TUI 分组管理
+
+- 仅左栏使用 `n/e/d` 新建、编辑、删除分组。改名保留 group_id，刷新时按编号重新定位，不能沿用排序前的下标。
+- 删除只解除本组关系。“# 未分组”是动态视图，不是需要创建或写入的组。
+- 在仓库根目录验证（需要 tmux，使用临时文献库）：
+  - `cargo build --release --locked --offline` → 输出 `Finished ... release ...`，更新 `bin/paperlit` 优先调用的程序。
+  - `python3 tests/tui_smoke.py` → 输出终端画面，退出码 0；覆盖改名、旧名复用、取消删除、多组、最后一组和远端缓存。

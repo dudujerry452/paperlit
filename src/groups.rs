@@ -7,7 +7,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::db::{now, open_optional_rw_migrated, record_event};
@@ -50,14 +49,6 @@ pub struct Membership {
     pub changed: bool,
 }
 
-fn group_id_for(name_norm: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(name_norm.as_bytes());
-    let digest = h.finalize();
-    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-    format!("g{hex}")
-}
-
 fn open(cfg: &Config) -> Result<Connection> {
     open_optional_rw_migrated(&cfg.db_path())?
         .ok_or_else(|| unavailable("catalog not initialized; run `paperlit init`"))
@@ -73,7 +64,8 @@ fn resolve(conn: &Connection, ident: &str) -> Result<GroupSummary> {
     conn.query_row(
         "SELECT g.group_id, g.name, g.description, g.created_at, g.updated_at,
                 (SELECT count(*) FROM work_groups wg WHERE wg.group_id = g.group_id)
-         FROM groups g WHERE g.group_id = ?1 OR g.name_norm = ?2",
+         FROM groups g WHERE g.group_id = ?1 OR g.name_norm = ?2
+         ORDER BY g.group_id = ?1 DESC LIMIT 1",
         params![ident, norm],
         |r| {
             Ok(GroupSummary {
@@ -90,9 +82,12 @@ fn resolve(conn: &Connection, ident: &str) -> Result<GroupSummary> {
     .ok_or_else(|| not_found(format!("group {ident:?} not found")))
 }
 
-pub fn add(cfg: &Config, name: &str, description: &str) -> Result<GroupSummary> {
-    let name = name.trim();
-    let description = description.trim();
+fn validate(
+    conn: &Connection,
+    name: &str,
+    description: &str,
+    editing: Option<&str>,
+) -> Result<String> {
     if name.is_empty() {
         return Err(fail(2, "group name must not be empty"));
     }
@@ -106,11 +101,10 @@ pub fn add(cfg: &Config, name: &str, description: &str) -> Result<GroupSummary> 
             format!("group name {name:?} has no searchable characters"),
         ));
     }
-    let conn = open(cfg)?;
     if let Some(existing) = conn
         .query_row(
-            "SELECT group_id FROM groups WHERE name_norm = ?1",
-            params![name_norm],
+            "SELECT group_id FROM groups WHERE name_norm = ?1 AND group_id IS NOT ?2",
+            params![name_norm, editing],
             |r| r.get::<_, String>(0),
         )
         .optional()?
@@ -120,7 +114,18 @@ pub fn add(cfg: &Config, name: &str, description: &str) -> Result<GroupSummary> 
             format!("group {name:?} already exists ({existing})"),
         ));
     }
-    let group_id = group_id_for(&name_norm);
+    Ok(name_norm)
+}
+
+pub fn add(cfg: &Config, name: &str, description: &str) -> Result<GroupSummary> {
+    let mut db = open(cfg)?;
+    let conn = db.transaction()?;
+    let (name, description) = (name.trim(), description.trim());
+    let name_norm = validate(&conn, name, description, None)?;
+    // Names can be reused after a rename. Keep the existing g + 12 hex ID format
+    // without deriving the identity of a new group from a mutable name.
+    let group_id: String =
+        conn.query_row("SELECT 'g' || lower(hex(randomblob(6)))", [], |r| r.get(0))?;
     let ts = now();
     conn.execute(
         "INSERT INTO groups(group_id, name, name_norm, description, created_at, updated_at)
@@ -133,6 +138,7 @@ pub fn add(cfg: &Config, name: &str, description: &str) -> Result<GroupSummary> 
         None,
         &serde_json::json!({ "group_id": group_id, "name": name }),
     )?;
+    conn.commit()?;
     Ok(GroupSummary {
         group_id,
         name: name.to_string(),
@@ -141,6 +147,42 @@ pub fn add(cfg: &Config, name: &str, description: &str) -> Result<GroupSummary> 
         updated_at: ts,
         work_count: 0,
     })
+}
+
+pub(crate) fn update(
+    cfg: &Config,
+    group: &GroupSummary,
+    name: &str,
+    description: &str,
+) -> Result<()> {
+    let mut db = open(cfg)?;
+    let tx = db.transaction()?;
+    let (name, description) = (name.trim(), description.trim());
+    let norm = validate(&tx, name, description, Some(&group.group_id))?;
+    let changed = tx.execute(
+        "UPDATE groups SET name=?1, name_norm=?2, description=?3, updated_at=?4
+         WHERE group_id=?5 AND name=?6 AND description=?7",
+        params![
+            name,
+            norm,
+            description,
+            now(),
+            group.group_id,
+            group.name,
+            group.description
+        ],
+    )?;
+    anyhow::ensure!(changed == 1, "分组已变动，请按 R 刷新");
+    record_event(
+        &tx,
+        "group-update",
+        None,
+        &serde_json::json!({
+            "group_id":group.group_id,"previous_name":group.name,"name":name,"description":description
+        }),
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn list(cfg: &Config) -> Result<Vec<GroupSummary>> {
@@ -199,14 +241,36 @@ pub fn show(cfg: &Config, ident: &str) -> Result<GroupDetail> {
 
 /// Delete the group and its memberships.  Works themselves are untouched.
 pub fn remove(cfg: &Config, ident: &str) -> Result<GroupSummary> {
-    let conn = open(cfg)?;
+    let mut db = open(cfg)?;
+    let conn = db.transaction()?;
     let group = resolve(&conn, ident)?;
+    delete_group(&conn, &group)?;
+    conn.commit()?;
+    Ok(group)
+}
+
+pub(crate) fn remove_selected(cfg: &Config, selected: &GroupSummary) -> Result<()> {
+    let mut db = open(cfg)?;
+    let tx = db.transaction()?;
+    let current = resolve(&tx, &selected.group_id)?;
+    anyhow::ensure!(
+        current.group_id == selected.group_id
+            && current.name == selected.name
+            && current.work_count == selected.work_count,
+        "分组已变动，请按 R 刷新后再删除"
+    );
+    delete_group(&tx, &current)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn delete_group(conn: &Connection, group: &GroupSummary) -> Result<()> {
     conn.execute(
         "DELETE FROM groups WHERE group_id = ?1",
         params![group.group_id],
     )?;
     record_event(
-        &conn,
+        conn,
         "group-rm",
         None,
         &serde_json::json!({
@@ -215,7 +279,7 @@ pub fn remove(cfg: &Config, ident: &str) -> Result<GroupSummary> {
             "members": group.work_count,
         }),
     )?;
-    Ok(group)
+    Ok(())
 }
 
 fn ensure_work_assignable(conn: &Connection, work_id: &str) -> Result<()> {

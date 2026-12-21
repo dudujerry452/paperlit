@@ -83,7 +83,7 @@ pub(super) fn groups(cfg: &Config) -> Result<Vec<GroupSummary>> {
     Ok(vec![])
 }
 
-pub(super) const SHELVES: [&str; 4] = ["本地文献库", "精选文献", "远端缓存", "未分组"];
+pub(super) const SHELVES: [&str; 4] = ["本地文献库", "精选文献", "远端缓存", "# 未分组"];
 pub(super) const FAVORITES: usize = 1;
 pub(super) const CACHE: usize = 2;
 pub(super) const UNGROUPED: usize = 3;
@@ -299,7 +299,7 @@ impl Row {
         if !self.groups.is_empty() {
             parts.push(format!("分组: {}", self.groups.join(" · ")));
         } else if w.status == "curated" {
-            parts.push("分组: 未分组".into());
+            parts.push(format!("分组: {}", SHELVES[UNGROUPED]));
         }
         self.details = parts
             .into_iter()

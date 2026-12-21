@@ -75,7 +75,8 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "g  存入远端缓存，不进入本地搜索".into(),
                 "i  远端结果或缓存入本地文献库 · I  同时加星".into(),
                 "c  加入或移出精选（不改变搜索范围，不删文献）".into(),
-                "a  调整分组 · 未分组自动显示没有分组的本地文献".into(),
+                "左栏：n 新建分组 · e 编辑组名和说明 · d 删除分组（y 确认）".into(),
+                "a  加入或移出分组 · # 未分组 显示无分组的本地文献".into(),
                 Line::from("打开").cyan().bold(),
                 "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
                 "M  根据 PDF 重新生成 MD 并切换（保留原件）".into(),
@@ -108,6 +109,55 @@ fn overlay(f: &mut Frame, app: &mut App) {
                     height: 1,
                     ..area
                 },
+            );
+        }
+        Some(Overlay::Group(form)) => {
+            let title = if form.index.is_some() {
+                "编辑分组"
+            } else {
+                "新建分组"
+            };
+            let area = popup(f, 68, 6, title);
+            let [name, description, hints] =
+                Layout::vertical([C::Length(1), C::Length(1), C::Min(1)]).areas(area);
+            for (line, label, value, active) in [
+                (name, "组名", form.name.as_str(), !form.editing_description),
+                (
+                    description,
+                    "说明",
+                    form.description.as_str(),
+                    form.editing_description,
+                ),
+            ] {
+                let [prefix, field] = Layout::horizontal([C::Length(6), C::Min(1)]).areas(line);
+                let label = Line::from(format!("{label}: "));
+                f.render_widget(if active { label.light_green() } else { label }, prefix);
+                let text = Line::from(vec![
+                    Span::raw(value),
+                    Span::raw(if active { "▏" } else { "" }).light_green(),
+                ]);
+                let shift = text.width().saturating_sub(field.width as usize);
+                f.render_widget(Paragraph::new(text).scroll((0, shift as u16)), field);
+            }
+            f.render_widget(
+                Paragraph::new("Tab 切换 · Del 清空当前项 · Enter 保存 · Esc 取消")
+                    .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                hints,
+            );
+        }
+        Some(Overlay::DeleteGroup(i)) => {
+            let group = &app.groups[*i];
+            let area = popup(f, 66, 6, "删除分组？");
+            let [name, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            f.render_widget(
+                Line::from(format!("# {}（{} 篇）", group.name, group.work_count)).yellow(),
+                name,
+            );
+            f.render_widget(
+                Paragraph::new("仅解除本组关系，保留文献和附件。\ny 确认删除 · 其他键取消")
+                    .wrap(Wrap { trim: true }),
+                hints,
             );
         }
         Some(Overlay::Membership(index)) => {
@@ -289,7 +339,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     };
     f.render_widget(Line::from(message).yellow(), status);
     let local = match app.focus {
-        Panel::Library => "Enter 选库",
+        Panel::Library => "n 新建组 · e 编辑组 · d 删除组 · Enter 选库",
         Panel::Files => "Enter 打开 · M 重生成 MD · U 恢复上版",
         Panel::Details => "↑↓ 滚动",
         Panel::Papers => {

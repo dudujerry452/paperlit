@@ -140,6 +140,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 每个组有 `name` 和 `description`；一个 work 可属于多个组。
 - 分组不改变 `status`/`origin`，不影响 `find`/`search`/`read` 的排序或过滤，也不触发 promote/curate。
 - `group rm` 只删组和成员关系，不删 work；不修改 `~/papers`。
+- 支持分组管理的 TUI 在左栏按 `n` 新建、`e` 编辑、`d` 后 `y` 确认删除，`a` 调整成员。最后一个组被删后，本地文献进入“# 未分组”；其他分组和远端缓存状态保留。
 
 ## 5. promote/curate 只能由用户显式要求
 
@@ -159,7 +160,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - PDF 下载失败不阻断入库，但会 warning；不要因此声称有全文。
 - `origin` 永远保留 `remote:<source>:<id>`，curate 也不改写。
 - 普通 promote 后仍是 `remote-cache`；显式转为 `curated` 后，远端来源的文献才标为 `[LOCAL·promoted]`。
-- 终端界面的“精选文献”仅指手动星标，不代表 `curated`。终端界面按 `g` 存远端缓存（不同于命令行 `grab`），`i` 将远端结果或缓存正式入库，`I` 入库并加星，`c` 切换星标。“未分组”是无分组的本地文献视图。加星不改变默认检索范围，不能据此自动执行 curate。
+- 终端界面的“精选文献”仅指手动星标，不代表 `curated`。终端界面按 `g` 存远端缓存（不同于命令行 `grab`），`i` 将远端结果或缓存正式入库，`I` 入库并加星，`c` 切换星标。“# 未分组”是无分组的本地文献视图。加星不改变默认检索范围，不能据此自动执行 curate。
 - 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`。
 
 ## 6. 输出契约

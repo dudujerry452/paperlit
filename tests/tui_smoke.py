@@ -117,6 +117,36 @@ for _ in range(200):
     try:
         tmux('new-session', '-d', '-x', '115', '-y', '22', str(exe), 'tui')
         print(expect('Sample Paper'))
+        # Library shortcuts only affect real groups. Test a rename across the sort
+        # boundary, reuse of the old name and removal of the last membership.
+        expect('内置文献库不能编辑或删除', '1', 'd')
+        expect('新建分组', 'n')
+        expect('说明不能为空', 'Alpha', 'Tab', 'Enter')
+        expect('已新建分组 · Alpha', 'first', 'Enter')
+        gid = db.execute("SELECT group_id FROM groups WHERE name='Alpha'").fetchone()[0]
+        expect('Sample Paper', 'Home', 'Enter')
+        expect('已加入 Alpha', 'a', 'Enter')
+        expect('已加入精选', 'c')
+        expect('编辑分组', '1', 'G', 'k', 'e')
+        expect('already exists', 'DC', 'testing', 'Enter')
+        screen = expect('已更新分组 · Zeta', 'DC', 'Zeta', 'Tab', 'DC', 'updated', 'Enter')
+        assert '# Zeta (1)' in screen and '★ Sample Paper' in screen, screen
+        assert db.execute("SELECT name,description FROM groups WHERE group_id=?", (gid,)).fetchone() == ('Zeta','updated')
+        expect('已新建分组 · Alpha', 'n', 'Alpha', 'Tab', 'second', 'Enter')
+        expect('已加入 Alpha', 'G', 'Enter', 'a', 'Enter')
+        assert '保留文献和附件' in expect('删除分组？', '1', 'd')
+        expect('Zeta (1)', 'Escape')
+        assert db.execute("SELECT count(*) FROM groups").fetchone() == (3,)
+        screen = expect('已删除分组 · Zeta', 'd', 'y')
+        assert '# 未分组' in screen and '暂无未分组' in screen, screen
+        assert db.execute("SELECT count(*) FROM work_groups WHERE work_id='test1'").fetchone() == (1,)
+        expect('删除分组？', 'j', 'd')
+        screen = expect('已删除分组 · Alpha', 'y')
+        assert '★ Sample Paper' in screen and '分组: # 未分组' in screen, screen
+        assert db.execute("SELECT count(*) FROM work_groups").fetchone() == (0,)
+        assert all(p.read_text() == 'fixture' for p in paths)
+        expect('内置文献库不能编辑或删除', 'e')
+        expect('已移出精选', 'Home', 'Enter', 'c')
         expect('暂无精选', '1', 'j', 'Enter')
         expect('Sample Paper', '1', 'k', 'Enter')
         assert '★ Sample Paper' in expect('已加入精选', 'c')
@@ -178,6 +208,16 @@ for _ in range(200):
         expect('已加入精选', 'c')
         assert db.execute("SELECT status FROM works WHERE work_id=?", (cached,)).fetchone() == ('remote-cache',)
 
+        # Deleting a group containing a cached work must not promote it.
+        expect('已新建分组 · CacheOnly', '1', 'n', 'CacheOnly', 'Tab', 'temporary', 'Enter')
+        expect('Fixture search result', 'Home', 'j', 'j', 'Enter')
+        expect('已加入 CacheOnly', 'a', 'Enter')
+        expect('删除分组？', '1', 'j', 'j', 'd')
+        screen = expect('已删除分组 · CacheOnly', 'y')
+        assert '暂无未分组' in screen and 'Fixture search result' not in screen, screen
+        assert db.execute("SELECT status FROM works WHERE work_id=?", (cached,)).fetchone() == ('remote-cache',)
+        expect('Fixture search result', 'k', 'Enter')
+
         # Converting a saved cache entry reuses its ID and files without another request.
         before = Fixture.lookups.copy()
         screen = expect('已入本地文献库 · 已精选', 'i')
@@ -201,7 +241,7 @@ for _ in range(200):
         # Direct i and I both enter f immediately; only I adds a star.
         expect('Fresh mountain geometry', 'r', 'alphaxiv:2401.54321', 'Enter')
         screen = expect('已入本地文献库', 'i')
-        assert '★' not in screen and '分组: 未分组' in screen, screen
+        assert '★' not in screen and '分组: # 未分组' in screen, screen
         assert '1 条结果' in expect('精确 · Fresh mountain', 'f', 'Fresh mountain', 'Enter')
         expect('Favorite snow study', 'r', 'alphaxiv:2401.67890', 'Enter')
         screen = expect('已入本地文献库 · 已精选', 'I')

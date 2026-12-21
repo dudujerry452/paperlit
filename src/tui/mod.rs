@@ -38,10 +38,20 @@ enum Panel {
 }
 const PANELS: [Panel; 4] = [Panel::Library, Panel::Papers, Panel::Details, Panel::Files];
 
+#[derive(Default)]
+struct GroupForm {
+    index: Option<usize>,
+    name: String,
+    description: String,
+    editing_description: bool,
+}
+
 enum Overlay {
     Help(usize),
     Input(Search, String),
     Membership(usize),
+    Group(GroupForm),
+    DeleteGroup(usize),
 }
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
@@ -340,6 +350,56 @@ impl App {
         Ok(())
     }
 
+    fn group_dialog(&mut self, key: char) -> Result<()> {
+        ensure!(self.job.is_none(), "任务进行中");
+        self.overlay = Some(if key == 'n' {
+            Overlay::Group(GroupForm::default())
+        } else {
+            let i = self
+                .shelf
+                .checked_sub(SHELVES.len())
+                .context("内置文献库不能编辑或删除")?;
+            let group = &self.groups[i];
+            if key == 'd' {
+                Overlay::DeleteGroup(i)
+            } else {
+                Overlay::Group(GroupForm {
+                    index: Some(i),
+                    name: group.name.clone(),
+                    description: group.description.clone(),
+                    editing_description: false,
+                })
+            }
+        });
+        Ok(())
+    }
+
+    fn show_group(&mut self, id: Option<&str>) -> Result<()> {
+        let groups = data::groups(&self.cfg)?;
+        // Editing can change sort order. Never reuse the previous numeric index.
+        self.shelf = groups
+            .iter()
+            .position(|g| Some(g.group_id.as_str()) == id)
+            .map_or(data::UNGROUPED, |i| SHELVES.len() + i);
+        self.groups = groups;
+        self.browse(self.shelf)
+    }
+
+    fn save_group(&mut self, form: &GroupForm) -> Result<()> {
+        ensure!(!form.name.trim().is_empty(), "组名不能为空");
+        ensure!(!form.description.trim().is_empty(), "说明不能为空");
+        let (label, id) = if let Some(i) = form.index {
+            let group = &self.groups[i];
+            groups::update(&self.cfg, group, &form.name, &form.description)?;
+            ("已更新分组", group.group_id.clone())
+        } else {
+            let group = groups::add(&self.cfg, &form.name, &form.description)?;
+            ("已新建分组", group.group_id)
+        };
+        self.status = format!("{label} · {}", form.name.trim());
+        self.show_group(Some(&id))
+    }
+
     fn overlay_key(&mut self, overlay: Overlay, key: Key) -> Result<()> {
         if key == Key::Esc {
             return Ok(());
@@ -383,6 +443,41 @@ impl App {
                     _ => {}
                 }
                 Overlay::Input(mode, q)
+            }
+            Overlay::Group(mut form) => {
+                let value = if form.editing_description {
+                    &mut form.description
+                } else {
+                    &mut form.name
+                };
+                match key {
+                    Key::Tab | Key::BackTab | Key::Down | Key::Up => {
+                        form.editing_description = !form.editing_description
+                    }
+                    Key::Char(c) => value.push(c),
+                    Key::Backspace => {
+                        value.pop();
+                    }
+                    Key::Delete => value.clear(),
+                    Key::Enter if !form.editing_description && form.description.is_empty() => {
+                        form.editing_description = true
+                    }
+                    Key::Enter => match self.save_group(&form) {
+                        Ok(()) => return Ok(()),
+                        Err(err) => self.status = format!("错误 · {err:#}"),
+                    },
+                    _ => {}
+                }
+                Overlay::Group(form)
+            }
+            Overlay::DeleteGroup(i) => {
+                if key == Key::Char('y') {
+                    let group = &self.groups[i];
+                    groups::remove_selected(&self.cfg, group)?;
+                    self.status = format!("已删除分组 · {} · 文献已保留", group.name);
+                    self.show_group(None)?;
+                }
+                return Ok(());
             }
             Overlay::Membership(i) => {
                 if key == Key::Enter {
@@ -455,6 +550,9 @@ impl App {
                 };
                 self.overlay = Some(Overlay::Input(mode, String::new()));
             }
+            Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Library => {
+                self.group_dialog(c)?
+            }
             Key::Char('a') => {
                 ensure!(self.job.is_none(), "任务进行中");
                 ensure!(
@@ -462,10 +560,7 @@ impl App {
                         .is_some_and(|r| r.location != Location::Remote),
                     "请选择已入库文献"
                 );
-                ensure!(
-                    !self.groups.is_empty(),
-                    "请先用 paperlit group add 创建分组"
-                );
+                ensure!(!self.groups.is_empty(), "请按 1 进入左栏，再按 n 新建分组");
                 self.overlay = Some(Overlay::Membership(0));
             }
             Key::Char('R') => self.refresh()?,
