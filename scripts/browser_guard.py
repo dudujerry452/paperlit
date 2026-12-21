@@ -19,6 +19,12 @@ CHALLENGE_MARKERS = (
     "challenge-platform",
     "please complete the security check",
     "please enable cookies",
+    "performing security verification",
+    "security service to protect",
+    "verify you are not a bot",
+    "verification taking longer",
+    "checking if the site connection is secure",
+    "enable javascript and cookies to continue",
 )
 
 LOGIN_MARKERS = (
@@ -132,17 +138,6 @@ class StealthBrowser:
             f"(KHTML, like Gecko) Chrome/{version}.0.0.0 Safari/537.36"
         )
 
-    def _init_script(self):
-        languages = [self.locale, "en"]
-        if self.locale == "en-US":
-            languages = ["en-US", "en"]
-        return """
-Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-Object.defineProperty(navigator, 'languages', {get: () => %s});
-Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
-window.chrome = window.chrome || {runtime: {}};
-""" % json.dumps(languages)
-
     def launch(self, visible):
         if self.browser:
             self.browser.close()
@@ -151,10 +146,10 @@ window.chrome = window.chrome || {runtime: {}};
             channel="chromium",
             headless=not visible,
             chromium_sandbox=True,
+            ignore_default_args=["--enable-automation"],
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--no-first-run",
-                "--disable-features=Translate,IsolateOrigins,site-per-process",
                 "--lang=" + self.locale,
             ],
         )
@@ -171,7 +166,6 @@ window.chrome = window.chrome || {runtime: {}};
             extra_http_headers={"Accept-Language": f"{self.locale},en;q=0.8"},
         )
         self.context.set_default_timeout(20000)
-        self.context.add_init_script(self._init_script())
         return self.context
 
     def filter_state(self, state):

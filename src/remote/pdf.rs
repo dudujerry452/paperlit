@@ -40,6 +40,7 @@ impl PdfFailure {
         match self.code.as_str() {
             "no-pdf" => "无开放 PDF".into(),
             "challenge" => "需要人机验证".into(),
+            "challenge-loop" => "验证循环（检查代理 IP）".into(),
             "login" => "需要登录或无下载权限".into(),
             "non-pdf" => "返回内容不是 PDF".into(),
             "network" => "网络失败".into(),
@@ -432,6 +433,15 @@ mod tests {
             at: 1,
         };
         assert_eq!(failure.label(), "需要人机验证");
+        assert_eq!(
+            PdfFailure {
+                code: "challenge-loop".into(),
+                message: String::new(),
+                at: 1
+            }
+            .label(),
+            "验证循环（检查代理 IP）"
+        );
         assert_eq!(reason_of(&fail_pdf("login", "x")), "login");
     }
 }

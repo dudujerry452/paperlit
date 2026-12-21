@@ -208,6 +208,11 @@ class PdfBrowser(PdfAdapter):
                 pass
             deadline = monotonic() + TIMEOUT
             last_try = 0.0
+            last_url = page.url
+            stable_since = monotonic()
+            host = urlsplit(url).hostname.lower()
+            last_clearance = None
+            clearance_changes = 0
             while monotonic() < deadline:
                 if capture.take(target):
                     self.save()
@@ -216,12 +221,51 @@ class PdfBrowser(PdfAdapter):
                     return False, "cancelled", "已关闭浏览器，取消 PDF 拉取。"
                 if page.is_closed():
                     return False, "cancelled", "已关闭验证窗口，取消 PDF 拉取。"
-                if monotonic() - last_try >= 1.2:
-                    last_try = monotonic()
-                    ok, _, _ = self.fetch_via_page(page, url, target)
+                now = monotonic()
+                try:
+                    current_url = page.url
+                    body = page.locator("body").inner_text(timeout=500)
+                    password = page.locator("input[type=password]").count() > 0
+                except Exception:
+                    page.wait_for_timeout(400)
+                    continue
+                if current_url != last_url:
+                    last_url = current_url
+                    stable_since = now
+                clearances = tuple(sorted(
+                    c.get("value", "")
+                    for c in self.context.cookies()
+                    if c.get("name") == "cf_clearance"
+                    and (host == c.get("domain", "").lstrip(".").lower()
+                         or host.endswith("." + c.get("domain", "").lstrip(".").lower()))
+                ))
+                if clearances and clearances != last_clearance:
+                    if last_clearance is not None:
+                        clearance_changes += 1
+                    last_clearance = clearances
+                    if clearance_changes >= 1:
+                        return False, "challenge-loop", (
+                            "Cloudflare 验证反复循环：挑战域名与目标站点的出口 IP 不一致，"
+                            "请检查代理的 IPv4/IPv6 路由"
+                        )
+                # Never issue network requests while Cloudflare or a login
+                # form is still active; repeated fetches can reset Turnstile.
+                waiting = (
+                    is_challenge_text(body)
+                    or looks_like_login_text(body)
+                    or password
+                    or "__cf_chl" in current_url
+                    or (not body.strip() and not current_url.lower().split("?", 1)[0].endswith(".pdf"))
+                    or now - stable_since < 0.8
+                )
+                if not waiting and now - last_try >= 1.2:
+                    last_try = now
+                    ok, code, message = self.fetch_via_page(page, url, target)
                     if ok:
                         self.save()
                         return True, None, None
+                    if code in ("no-pdf", "non-pdf"):
+                        return False, code, message
                 page.wait_for_timeout(400)
             self.save()
             return False, "timeout", "等待人工验证或登录超时。"
