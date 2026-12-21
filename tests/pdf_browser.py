@@ -62,6 +62,16 @@ class Guard(unittest.TestCase):
         self.assertFalse(browser_guard.is_challenge(Page("open paper"), 200, {}))
         self.assertTrue(browser_guard.looks_like_login(Page("Please sign in to download")))
 
+    def test_user_agent_matches_chrome_reduction(self):
+        class Browser:
+            version = "143.0.7499.4"
+
+        browser = browser_guard.StealthBrowser(None, state_path=Path("/tmp/unused-state.json"))
+        browser.browser = Browser()
+        ua = browser._user_agent()
+        self.assertIn("Chrome/143.0.0.0", ua)
+        self.assertNotIn("7499", ua)
+
 
 class Adapter(unittest.TestCase):
     def test_manual_window_and_pdf_capture(self):

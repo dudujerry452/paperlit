@@ -126,10 +126,10 @@ class StealthBrowser:
         self.visible = False
 
     def _user_agent(self):
-        version = getattr(self.browser, "version", "") or "134.0.0.0"
+        version = (getattr(self.browser, "version", "") or "134").split(".", 1)[0]
         return (
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-            f"(KHTML, like Gecko) Chrome/{version} Safari/537.36"
+            f"(KHTML, like Gecko) Chrome/{version}.0.0.0 Safari/537.36"
         )
 
     def _init_script(self):
@@ -166,10 +166,9 @@ window.chrome = window.chrome || {runtime: {}};
             timezone_id=self.timezone_id,
             viewport={"width": 1366, "height": 900},
             accept_downloads=True,
-            extra_http_headers={
-                "Accept-Language": f"{self.locale},en;q=0.8",
-                "Upgrade-Insecure-Requests": "1",
-            },
+            # Do not add Upgrade-Insecure-Requests: it is not CORS-safelisted
+            # and forces a preflight that Cloudflare Turnstile rejects.
+            extra_http_headers={"Accept-Language": f"{self.locale},en;q=0.8"},
         )
         self.context.set_default_timeout(20000)
         self.context.add_init_script(self._init_script())
