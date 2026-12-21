@@ -75,6 +75,7 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "g  存入远端缓存，不进入本地搜索".into(),
                 "i  远端结果或缓存入本地文献库 · I  同时加星".into(),
                 "c  加入或移出精选（不改变搜索范围，不删文献）".into(),
+                "b  编辑文献备注（本地或缓存）· 清空后保存可删除".into(),
                 "左栏：n 新建分组 · e 编辑组名和说明 · d 删除分组（y 确认）".into(),
                 "a  加入或移出分组 · # 未分组 显示无分组的本地文献".into(),
                 Line::from("打开").cyan().bold(),
@@ -109,6 +110,27 @@ fn overlay(f: &mut Frame, app: &mut App) {
                     height: 1,
                     ..area
                 },
+            );
+        }
+        Some(Overlay::Remark(draft, cursor)) => {
+            let title = format!("文献备注 · {}", app.rows[app.selected].id);
+            let area = popup(f, 76, 5, &title);
+            let [field, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            let (before, after) = draft.split_at(*cursor);
+            let shift = Span::raw(before)
+                .width()
+                .saturating_sub(field.width.saturating_sub(1) as usize);
+            let line = Line::from(vec![
+                before.into(),
+                Span::raw("▏").light_green(),
+                after.into(),
+            ]);
+            f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
+            f.render_widget(
+                Paragraph::new("← → 移动 · Del 清空 · Enter 保存（空白即删除）· Esc 取消")
+                    .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                hints,
             );
         }
         Some(Overlay::Group(form)) => {
@@ -286,6 +308,12 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                 if let Some(row) = app.rows.get(app.selected) {
                     let mut text = Text::from(Line::from(row.title.as_str()).bold());
                     text.push_line(Line::from(row.id.as_str()).cyan());
+                    if !row.remark.is_empty() {
+                        text.push_line(Line::from(vec![
+                            Span::raw("备注: ").yellow(),
+                            row.remark.as_str().into(),
+                        ]));
+                    }
                     text.push_line("");
                     text.extend(row.details.lines().map(Line::from));
                     text.push_line("");
@@ -349,11 +377,11 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             {
                 "g 缓存 · i 入本地库 · I 入库并精选"
             } else if app.current().is_some_and(|r| r.location == Location::Cache) {
-                "i 入本地库 · I 入库并精选 · c 星标 · M 重生成 MD · U 恢复上版"
+                "i 入本地库 · I 入库并精选 · b 备注 · c 星标 · M 重生成 MD · U 恢复上版"
             } else if app.current().is_some_and(|r| r.favorite) {
-                "c 移出精选 · a 分组 · M 重生成 MD · U 恢复上版"
+                "c 移出精选 · a 分组 · b 备注 · M 重生成 MD · U 恢复上版"
             } else {
-                "c 加入精选 · a 分组 · M 重生成 MD · U 恢复上版"
+                "c 加入精选 · a 分组 · b 备注 · M 重生成 MD · U 恢复上版"
             }
         }
     };

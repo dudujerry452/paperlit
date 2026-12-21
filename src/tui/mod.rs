@@ -52,6 +52,7 @@ enum Overlay {
     Membership(usize),
     Group(GroupForm),
     DeleteGroup(usize),
+    Remark(String, usize),
 }
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
@@ -444,6 +445,48 @@ impl App {
                 }
                 Overlay::Input(mode, q)
             }
+            Overlay::Remark(mut draft, mut cursor) => {
+                match key {
+                    Key::Char(c) if !c.is_control() => {
+                        draft.insert(cursor, c);
+                        cursor += c.len_utf8();
+                    }
+                    Key::Left | Key::Backspace if cursor > 0 => {
+                        cursor = draft.floor_char_boundary(cursor - 1);
+                        if key == Key::Backspace {
+                            draft.remove(cursor);
+                        }
+                    }
+                    Key::Right if cursor < draft.len() => {
+                        cursor = draft.ceil_char_boundary(cursor + 1)
+                    }
+                    Key::Home => cursor = 0,
+                    Key::End => cursor = draft.len(),
+                    Key::Delete => {
+                        draft.clear();
+                        cursor = 0;
+                    }
+                    Key::Enter => {
+                        let row = &mut self.rows[self.selected];
+                        let value = draft.trim();
+                        if let Err(err) = data::set_remark(&self.cfg, row, value) {
+                            self.status = format!("错误 · {err:#}");
+                        } else {
+                            row.remark = value.to_owned();
+                            self.scroll = 0;
+                            self.status = if value.is_empty() {
+                                "已清除备注"
+                            } else {
+                                "已保存备注"
+                            }
+                            .into();
+                            return Ok(());
+                        }
+                    }
+                    _ => {}
+                }
+                Overlay::Remark(draft, cursor)
+            }
             Overlay::Group(mut form) => {
                 let value = if form.editing_description {
                     &mut form.description
@@ -568,6 +611,15 @@ impl App {
             Key::Char('i') => self.save(Save::Local)?,
             Key::Char('I') => self.save(Save::LocalFavorite)?,
             Key::Char('c') => self.toggle_favorite()?,
+            Key::Char('b') => {
+                ensure!(self.job.is_none(), "任务进行中");
+                let row = self.current().context("请先选择一篇文献")?;
+                ensure!(
+                    row.location != Location::Remote,
+                    "请先按 g 缓存或按 i 入库，再写备注"
+                );
+                self.overlay = Some(Overlay::Remark(row.remark.clone(), row.remark.len()));
+            }
             Key::Char('M') => self.markdown(Change::Regenerate)?,
             Key::Char('U') => self.markdown(Change::Restore)?,
             Key::Esc => {

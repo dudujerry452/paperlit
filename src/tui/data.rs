@@ -137,6 +137,45 @@ pub(super) fn set_favorite(cfg: &Config, id: &str, favorite: bool) -> Result<()>
     Ok(())
 }
 
+// Unlike a Markdown note attachment, a short remark belongs to the work itself.
+fn remark(conn: &rusqlite::Connection, id: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT coalesce((SELECT value FROM meta WHERE key='remark:' || work_id), '')
+         FROM works WHERE work_id=?1 AND status IN ('curated','remote-cache')",
+        [id],
+        |r| r.get(0),
+    )
+    .context("文献已变动，请按 R 刷新")
+}
+
+pub(super) fn set_remark(cfg: &Config, row: &Row, value: &str) -> Result<()> {
+    let mut conn = db::open_optional_rw(&cfg.db_path())?.context("文献库未初始化")?;
+    let tx = conn.transaction()?;
+    anyhow::ensure!(
+        remark(&tx, &row.id)? == row.remark,
+        "备注已变动，请按 Esc 后按 R 刷新"
+    );
+    if value != row.remark {
+        let key = format!("remark:{}", row.id);
+        if value.is_empty() {
+            tx.execute("DELETE FROM meta WHERE key=?1", [&key])?;
+        } else {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+                [key.as_str(), value],
+            )?;
+        }
+        db::record_event(
+            &tx,
+            "remark",
+            Some(&row.id),
+            &serde_json::json!({"cleared": value.is_empty()}),
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub(super) fn save(
     cfg: &Config,
     id: &str,
@@ -224,6 +263,7 @@ pub(super) struct Row {
     pub year: Option<i64>,
     pub location: Location,
     pub favorite: bool,
+    pub remark: String,
     pub note: String,
     pub details: String,
     pub files: Vec<(String, PathBuf)>,
@@ -280,6 +320,9 @@ impl Row {
         }
         let conn = db::open_optional_readonly(&cfg.db_path())?.context("文献库未初始化")?;
         let w = db::load_work(&conn, &self.id)?.context("文献已变动，请按 R 刷新")?;
+        if matches!(w.status.as_str(), "curated" | "remote-cache") {
+            self.remark = remark(&conn, &self.id)?;
+        }
         let mut parts = vec![
             format!("{}  {}", w.label(), w.status),
             w.origin,

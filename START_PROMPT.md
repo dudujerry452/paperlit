@@ -95,3 +95,8 @@
 - 在仓库根目录验证（需要 tmux，使用临时文献库）：
   - `cargo build --release --locked --offline` → 输出 `Finished ... release ...`，更新 `bin/paperlit` 优先调用的程序。
   - `python3 tests/tui_smoke.py` → 输出终端画面，退出码 0；覆盖改名、旧名复用、取消删除、多组、最后一组和远端缓存。
+
+## 文献短备注
+
+- TUI 的 `b` 编辑 `meta` 中的 `remark:<work_id>`，不能写到 Markdown 笔记或搜索片段（`Row.note`）。多终端同时编辑时，不覆盖另一个终端已保存的修改。
+- 上面的终端测试也检查中文编辑、取消与删除、缓存转入本地、正文版本切换及并发修改。

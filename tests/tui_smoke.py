@@ -117,6 +117,27 @@ for _ in range(200):
     try:
         tmux('new-session', '-d', '-x', '115', '-y', '22', str(exe), 'tui')
         print(expect('Sample Paper'))
+        # A short remark is work metadata, not a note attachment or a search snippet.
+        expect('文献备注 · test1', 'b')
+        screen = expect('已保存备注', '复读3', 'Left', 'BSpace', '核', 'End', '页', 'Enter')
+        assert '备注: 复核3页' in screen, screen
+        expect('discard', 'b', 'DC', 'discard')
+        tmux('send-keys', 'Escape')
+        wait_for(lambda: '文献备注 · test1' not in tmux('capture-pane', '-p'))
+        expect('备注: 复核3页')
+        expect('备注: 复核第3页', 'b', 'Left', 'Left', '第', 'Enter')
+        assert db.execute("SELECT value FROM meta WHERE key='remark:test1'").fetchone() == ('复核第3页',)
+        assert db.execute("SELECT count(*) FROM files WHERE work_id='test1'").fetchone() == (2,)
+        assert not db.execute("SELECT 1 FROM events WHERE detail_json LIKE '%复核%'").fetchone()
+        # Another terminal editing the same remark must not be silently overwritten.
+        expect('文献备注 · test1', 'b')
+        with db:
+            db.execute("UPDATE meta SET value='另一个终端' WHERE key='remark:test1'")
+        expect('备注已变动', 'stale', 'Enter')
+        tmux('send-keys', 'Escape')
+        wait_for(lambda: '文献备注 · test1' not in tmux('capture-pane', '-p'))
+        expect('备注: 另一个终端', 'R')
+        expect('备注: 复核第3页', 'b', 'DC', '复核第3页', 'Enter')
         # Library shortcuts only affect real groups. Test a rename across the sort
         # boundary, reuse of the old name and removal of the last membership.
         expect('内置文献库不能编辑或删除', '1', 'd')
@@ -143,6 +164,7 @@ for _ in range(200):
         expect('删除分组？', 'j', 'd')
         screen = expect('已删除分组 · Alpha', 'y')
         assert '★ Sample Paper' in screen and '分组: # 未分组' in screen, screen
+        assert '备注: 复核第3页' in screen, screen
         assert db.execute("SELECT count(*) FROM work_groups").fetchone() == (0,)
         assert all(p.read_text() == 'fixture' for p in paths)
         expect('内置文献库不能编辑或删除', 'e')
@@ -187,9 +209,11 @@ for _ in range(200):
         expect('远端 · embedding ·', 'Tab')
         # Wait for completion, not the identical title left over from the first query.
         print(expect('embedding · second', 'second', 'Enter'))
+        expect('请先按 g 缓存或按 i 入库，再写备注', 'b')
         # g persists a cache row; it does not enter the local shelf or f.
         screen = expect('已存入远端缓存', 'g')
         assert 'remote-cache' in screen and '未入库' not in screen, screen
+        expect('备注: 待读', 'b', '待读', 'Enter')
         expect('已执行 open', 'Enter')
         wait_for(lambda: len((root/'log').read_text().splitlines()) == 6)
         log = (root/'log').read_text().splitlines()
@@ -226,6 +250,7 @@ for _ in range(200):
         assert db.execute('SELECT file_id,path FROM files WHERE work_id=?', (cached,)).fetchall() == files
         screen = expect('精确 · Fixture search result', 'f', 'Fixture search result', 'Enter')
         assert '1 条结果' in screen and '★ Fixture search result' in screen, screen
+        assert '备注: 待读' in screen and '复核第3页' not in screen, screen
         expect('已移出精选', 'c')
         expect('0/0', 'Escape')
 
@@ -257,12 +282,14 @@ for _ in range(200):
         assert all(Path(p).is_file() for p, in db.execute('SELECT path FROM files'))
         expect('1/4', '1', 'k', 'Enter')
         expect('精确 · test1', 'f', 'test1', 'Enter')
-        expect('已根据 PDF 重新生成 MD', 'M')
+        assert '备注: 复核第3页' in expect('已根据 PDF 重新生成 MD', 'M')
         generated = Path(db.execute("SELECT path FROM files WHERE text_quality='regenerated'").fetchone()[0])
         assert 'new full text' in generated.read_text() and paths[1].read_text() == 'fixture'
         expect('已执行 open', 'm')
         wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(generated))
-        expect('已恢复上个版本', 'U')
+        assert '备注: 复核第3页' in expect('已恢复上个版本', 'U')
+        assert '备注: ' not in expect('已清除备注', 'b', 'DC', 'Enter')
+        assert db.execute("SELECT key,value FROM meta WHERE key LIKE 'remark:%'").fetchall() == [('remark:' + cached, '待读')]
         expect('已执行 open', 'm')
         wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(paths[1]))
         assert generated.is_file()
