@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 const PLACEHOLDERS: [&str; 3] = ["{path}", "{id}", "{title}"];
-const RESERVED: &str = "1234/?qjkhlgGopmrsfaRiIcbMU ";
+const RESERVED: &str = "1234/?qjkhlgGopmrsfaRiIcbMUP ";
 
 fn default_open() -> Vec<String> {
     vec!["open".into(), "{path}".into()]

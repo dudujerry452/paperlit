@@ -145,6 +145,7 @@
 - **FR-PDF-9** 不引入 `pymupdf4llm` 作为运行时依赖。
 - **FR-PDF-10** `regen-md <work_id>` / TUI `M` 复用本地或缓存的 PDF，生成独立版本，正文有效才切换。旧 MD 与报告、笔记和 PDF 原件保留；不改变文献 ID、来源、分组、星标与状态。
 - **FR-PDF-11** `restore-md <work_id>` / TUI `U` 逐次恢复到上个版本，直至原始附件状态。两条命令支持 JSON；操作失败不改变当前选择，切换后不得检索到旧 MD 的语义片段，不自动执行索引重建。
+- **FR-PDF-12** `fetch-pdf <work_id> [--force] [--no-browser] [--json]` / TUI `P` 为已有本地文献或远端缓存重新拉取 PDF 并转换 Markdown，不新建 work，不改变来源、状态、分组、星标、短备注；默认拒绝已有 PDF，`--force`/`y` 确认后另存并保留旧 PDF、报告和 Markdown 版本，字节相同时不新增版本。下载先走普通 HTTP，失败且允许图形浏览器时弹出可见 Chromium 让用户手工完成 Cloudflare 验证或登录；浏览器逻辑集中在共享适配器，来源适配器只提供候选 URL 和范围校验；不保存密码，只把限定域的会话状态存到用户缓存，WSL/无图形环境明确报错。失败类别持久化到 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示，成功后清除。
 
 ### FR-NOTE：笔记
 
@@ -190,7 +191,7 @@
 
 - **FR-REMOTE-1** 按策略请求搜索接口，或按 `source:id`、DOI、arXiv、OpenAlex W 编号、PMID 请求详情。
 - **FR-REMOTE-2** 远端结果默认只读，不写 catalog；`promote` 时才落盘到 `remote/`。
-- **FR-REMOTE-3** 原生解析 JSON、Markdown 和 PubMed XML；`grab`、`promote` 用 `curl` 下载 PDF。本地 `find/search/get` 必须离线可用。
+- **FR-REMOTE-3** 原生解析 JSON、Markdown 和 PubMed XML；`grab`、`promote` 优先用 `curl` 下载 PDF，失败时在允许图形浏览器且未设置 `PAPERLIT_NO_BROWSER=1` 的条件下使用共享的可见 Playwright 适配器人工验证后下载。本地 `find/search/get` 必须离线可用。
   - 下载写 `<pdf>.part`，失败保留并用 `curl -C -` 续传；服务器不支持 range（curl 33）时重试一次从头下载。
   - `--max-time` 默认 3600s，另用 `--speed-limit 1024 --speed-time 120` 中止真正停顿的传输；`PAPERLIT_CURL_MAX_TIME` 可覆盖。
 - **FR-REMOTE-4** 远端结果必须保留 `source`、`id`、标题、时间等元数据。
@@ -239,6 +240,7 @@
 - **FR-TUI-7** “# 未分组”动态显示没有任何分组关系的本地文献。加入任一组或离开最后一组时自动更新，不创建真实分组。
 - **FR-TUI-8** 左栏 n 新建、e 编辑、d 删除自定义组，删除时显示组名和成员数，只有 y 确认；删除后切到“# 未分组”。其他面板的自定义命令不受影响。
 - **FR-TUI-9** 本地文献和远端缓存每篇可保存一条短备注（`meta` 中的 `remark:<work_id>`），在详情顶部显示。按 `b` 编辑，Enter 保存，Esc 取消，空白保存即删除。备注独立于笔记附件、分组、星标、正文版本与检索，缓存转入本地后保留。不自动缓存或入库，不在事件日志中保存备注内容。
+- **FR-TUI-10** 选中本地文献或远端缓存按 `P` 拉取缺失 PDF；已有 PDF 时显示确认弹窗，只有 `y` 才重新拉取。后端在独立进程组运行并可通过 Esc 取消；弹窗等待人工验证期间终端保持响应，完成后刷新当前文献。远端未缓存结果需先 `g`/`i`。
 
 ### FR-CLI：命令行与机器接口
 
@@ -252,6 +254,7 @@ paperlit remote <query|id> [--json]
 paperlit grab <remote-id> [--dest <dir>] [--json]
 paperlit promote <remote-id> [--curate] [--json]
 paperlit curate <work_id>
+paperlit fetch-pdf <work_id> [--force] [--no-browser] [--json]
 paperlit group add <name> --description <text> [--json]
 paperlit group list [--json]
 paperlit group show <name> [--json]

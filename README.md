@@ -94,6 +94,7 @@ cargo fmt --check
 | `c` | 已入库文献加星或取消星标，包括远端缓存；不删除文献或附件 |
 | `b` | 编辑当前文献的短备注，保存在本地，显示在详情顶部 |
 | `o`、`p`、`m` | 打开选中附件、首个 PDF、当前 Markdown（全文优先，报告或笔记后备） |
+| `P` | 为选中的本地文献或缓存重新拉取 PDF；已有 PDF 时确认后另存新版，保留旧版 |
 | `M`、`U` | 根据 PDF 重新生成 MD 并切换、恢复到上个版本；保留磁盘原件 |
 | `1` 后按 `n`、`e`、`d` | 左栏新建、编辑或删除分组。其他面板的 `e` 仍可配置为编辑附件 |
 | `a` | 选择已有分组，Enter 加入或移出当前文献 |
@@ -102,6 +103,8 @@ cargo fmt --check
 启动时显示“本地文献库”，范围和 `f` 相同。“# 未分组”只显示没有加入任何组的本地文献，不是一个实际分组。按 `a` 加入任一组后自动移出，离开最后一个组后自动回来。
 
 在左栏按 `n` 或选中自定义组按 `e`，填写组名和说明（均必填），`Tab` 切换，`Del` 清空当前项，`Enter` 保存，`Esc` 取消。改名不改变成员。按 `d` 后核对组名和成员数，只有按 `y` 才删除。删除后跳到“# 未分组”：仅属于该组的本地文献会出现在这里，仍属其他组的保留原分组。文献、附件、星标不删除，缓存不会自动入库。
+
+按 `P` 拉取 PDF 时先尝试普通 HTTP；遇到 Cloudflare 人机验证或登录墙会弹出可见 Chromium 窗口等待手动完成，完成后自动继续。无图形桌面会明确报错。缺少 PDF 时详情显示失败类别（无开放 PDF、需要人机验证、需要登录、网络失败等），可用 `paperlit fetch-pdf <work_id>` 重试。
 
 每篇文献可写一条短备注，例如“复核第 3 页公式”。选中文献按 `b`，用左右键移动光标，`Enter` 保存，`Esc` 取消；`Del` 清空后再按 `Enter` 即可删除。远端结果要先缓存或入库。备注跟随文献编号，换分组、缓存转入本地库、重新生成或恢复正文后都保留。备注不是 Markdown 笔记，不写入附件，不参与检索。
 
@@ -195,6 +198,12 @@ Linux x86-64 开发环境首次运行 `python3 scripts/setup-pdf.py` 获取校�
 
 `bin/paperlit restore-md <work_id>`：回退一次，连续执行可回到原始状态（可能只有摘要报告或没有 MD）。旧文件不删除；若上版文件缺失，保留当前版本。两条命令都支持 `--json`，返回 `previous`、`current` 和 `can_restore`。
 
+### 重新拉取 PDF
+
+`bin/paperlit fetch-pdf <work_id> [--force] [--no-browser] [--json]`：为已有文献拉取缺失的 PDF 并转换 Markdown，不新建工作或改变来源、状态、分组、星标和备注。默认只处理缺少 PDF 的文献；已有 PDF 必须加 `--force`，TUI 中按 `P` 后按 `y` 确认，新 PDF 另存，旧 PDF、Markdown 版本和报告保留。下载内容与已有 PDF 相同时不新增版本。
+
+下载先走普通 HTTP；失败时若允许图形浏览器则调用共享 Playwright 辅助脚本，弹出可见 Chromium 让人工完成 Cloudflare 验证或登录。脚本只保存必要的会话 cookie/状态到 `$XDG_CACHE_HOME/paperlit/browser/`（不保存密码），成功后会自动取回 PDF 并转换。无图形环境（例如未配置 WSLg 的 WSL）会明确报错，不回退成静默失败的假成功。`--no-browser` 或 `PAPERLIT_NO_BROWSER=1` 只走普通 HTTP。失败原因写入 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示对应类别；成功后清除。
+
 版本保存在 `$PAPERLIT_DATA/text/versions/revision-*/`。切换使该文献原 MD 的语义索引失效；不自动重建，需要时手动运行 `paperlit reindex --semantic`。来源、分组、星标、PDF、笔记、摘要报告不变。
 
 ### 自动转换
@@ -256,14 +265,17 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
   - 拉取远端详情，写入 `$PAPERLIT_DATA/remote/<source>/<id>.md`
   - 尝试下载 PDF：arXiv 走 `arxiv.org/pdf`，alphaXiv 独有条目走其 `.pdf` 地址，OpenAlex/DOI 走
     OpenAlex OA 链接，PLOS ONE 走 printable 端点；保存到
-    `$PAPERLIT_DATA/remote/<source>/<id>.pdf`
+    `$PAPERLIT_DATA/remote/<source>/<id>.pdf`。普通 HTTP 被 Cloudflare 人机或登录拦截时，
+    共享的 Playwright 可见浏览器适配器可人工验证后继续；可用 `PAPERLIT_NO_BROWSER=1` 关闭。
   - 如果远端英文文本只有题录 + 摘要，则用已下载 PDF 走上述离线转换流程
     转 Markdown，写入 `$PAPERLIT_DATA/text/<work_id>/`；全文远端文本则保留
     `remote-report`，不重复转换
   - work `status=remote-cache`，`origin=remote:<source>:<id>`（不可改写）
   - 写 `events(action=promote)`；已有旧 promote 再次执行时会补 PDF/派生文本
 - PDF 下载失败（闭源、登录墙、Cloudflare 等）不会阻断 promote：保留远端文本并
-  在 stderr 给出 warning。测试可用 `PAPERLIT_CURL=<fake-script>` 离线注入。
+  在 stderr 给出 warning，TUI 详情从 `pdf-status:<work_id>` 显示失败类别。测试可用
+  `PAPERLIT_CURL=<fake-script>` 离线注入；浏览器脚本可在测试中用
+  `PAPERLIT_BROWSER_PYTHON` 与 `PAPERLIT_BROWSER_SCRIPT` 替换。
 - 下载抗限速：写 `<pdf>.part`，中断后保留并用 `curl -C -` 续传；服务器不支持
   range（curl 33）时自动重下一次；`--max-time` 默认 3600s，并启用
   `--speed-limit 1024 --speed-time 120`（`PAPERLIT_CURL_MAX_TIME` 可覆盖）。
@@ -308,7 +320,7 @@ bin/paperlit grab cnki:flsy.13f747e4f842b9f01600e2a6ad2a1252 --json
 - 主站按关键词或题名检索首页。使用返回的 `cnki:<id>` 获取详情，不要自行构造编号。平时浏览器在后台运行；出现人机验证，请在 Chromium 窗口中完成验证，成功后自动继续，不需要终端回车。远端查询不会为验证额外延长 30 秒时限。关闭窗口可取消。没有图形桌面时无法交互。普通 HTTP 403 并不等于有验证码，拒绝访问不会自动反复尝试。
 - 期刊官网（`*.cbpt.cnki.net`）文章链接也能直接用于 `remote`、`grab` 和显式 `promote`。有公开 PDF 时优先使用。记录已知的官网映射；主站题名、作者列表、期刊均相同且只对应一篇时优先返回官网编号。未知官网链接不会凭期刊名猜测。公开 PDF 不可用时，机构入口只尝试明确的「PDF下载」按钮，不处理购买。请先确认机构允许该用途。
 - 主站有稳定编号时沿用库代码、库名和文件名；只有临时链接时用 `kns-…` 本机索引，不把签名链接放进结果或数据库；过期、清理缓存或换机器后需重新检索。会话、临时链接和官网映射单独保存在 `$XDG_CACHE_HOME/paperlit/cnki/`（默认 `~/.cache/paperlit/cnki/`），仅供本人使用，不要同步或提交。只读指不写 catalog，不代表不留浏览器缓存。
-- Python 适配器随 Rust 二进制内嵌。非 Nix 环境将 `PAPERLIT_CNKI_PYTHON` 指向装有 BeautifulSoup、requests、pdfminer.six、Playwright 和配套 Chromium 的 Python 解释器。Markdown 转换仍使用原有 helper。
+- Python 适配器随 Rust 二进制内嵌，并复用 `scripts/browser_guard.py` 的共享浏览器层。非 Nix 环境将 `PAPERLIT_CNKI_PYTHON`（或 `PAPERLIT_BROWSER_PYTHON`）指向装有 BeautifulSoup、requests、pdfminer.six、Playwright 和配套 Chromium 的 Python 解释器。Markdown 转换仍使用原有 helper。
 - [数据迁移、验证记录与已知限制](docs/cnki.md)。`grab` 不入库，不需要先迁移。
 
 ## grab：抓到临时目录，不入库

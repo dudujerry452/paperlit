@@ -10,6 +10,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
+from browser_guard import StealthBrowser, cache_json
 
 CACHE = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "paperlit/cnki"
 STATE = CACHE / "session.json"
@@ -21,13 +22,6 @@ HOME = "https://www.cnki.net/"
 def stop(message, code=5):
     print("CNKI:", message, file=sys.stderr, flush=True)
     raise SystemExit(code)
-
-
-def cache_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
-        json.dump(value, tmp)
-    os.replace(tmp.name, path)
 
 
 def trusted(url):
@@ -236,21 +230,19 @@ class Challenge(Exception):
     pass
 
 
-class Browser:
+class Browser(StealthBrowser):
     def __init__(self, playwright):
-        self.pw = playwright
-        self.browser = None
-        self.visible = False
+        super().__init__(
+            playwright,
+            state_path=STATE,
+            allowed_url=trusted,
+            locale="zh-CN",
+            timezone_id="Asia/Shanghai",
+        )
         self.launch(False)
 
     def launch(self, visible):
-        if self.browser:
-            self.browser.close()
-        self.visible = visible
-        self.browser = self.pw.chromium.launch(channel="chromium", headless=not visible,
-                                               chromium_sandbox=True)
-        self.context = self.browser.new_context(storage_state=str(STATE) if STATE.exists() else None)
-        self.context.set_default_timeout(20000)
+        super().launch(visible)
         self.document_error = None
         self.context.on("response", self.observe_response)
 
@@ -262,12 +254,13 @@ class Browser:
         if self.document_error:
             stop(f"知网页面返回 HTTP {self.document_error}，请检查访问权限或使用期刊官网链接。")
 
-    def save(self):
-        state = self.context.storage_state()
-        state["cookies"] = [c for c in state["cookies"]
-                            if c["domain"].lstrip(".") == "cnki.net" or c["domain"].endswith(".cnki.net")]
+    def filter_state(self, state):
+        state["cookies"] = [
+            c for c in state["cookies"]
+            if c["domain"].lstrip(".") == "cnki.net" or c["domain"].endswith(".cnki.net")
+        ]
         state["origins"] = [o for o in state["origins"] if trusted(o["origin"])]
-        cache_json(STATE, state)
+        return state
 
     def verify(self, url, listen=None):
         if self.visible:
@@ -412,7 +405,7 @@ def main(action, value, arg):
             browser.save()
             return result
         finally:
-            browser.browser.close()
+            browser.close()
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ use ratatui::{
 };
 use std::{
     io::{self, IsTerminal},
-    process::Command,
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
@@ -53,17 +53,20 @@ enum Overlay {
     Group(GroupForm),
     DeleteGroup(usize),
     Remark(String, usize),
+    ConfirmPdf(String),
 }
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
     Saved(usize, Box<Row>, Vec<String>),
     Markdown(Change, versions::Changed),
+    Pdf(String, std::result::Result<remote::PdfFetchReport, String>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JobKind {
     Search,
     Save(Save),
     Markdown(Change),
+    FetchPdf,
 }
 struct Job {
     rx: Receiver<Result<Done>>,
@@ -224,6 +227,31 @@ impl App {
                 };
                 self.status = format!("{label} · {} · {open}{undo}", change.work_id);
             }
+            Done::Pdf(id, result) => {
+                for row in self.rows.iter_mut().filter(|r| r.id == id) {
+                    row.details.clear();
+                    row.files.clear();
+                }
+                if self.current().is_some_and(|row| row.id == id) {
+                    self.select(self.selected)?;
+                }
+                self.status = match result {
+                    Ok(report) => {
+                        let mut text = format!("PDF 已重新拉取 · {}", report.work_id);
+                        if let Some(md) = &report.md {
+                            text.push_str(&format!(" · MD {}", md.display()));
+                        }
+                        for warning in report.warnings {
+                            text.push_str(&format!(" · {warning}"));
+                        }
+                        if report.can_restore {
+                            text.push_str(" · U 恢复上版");
+                        }
+                        text
+                    }
+                    Err(message) => format!("错误 · {message}"),
+                };
+            }
             Done::Saved(i, row, warnings) => {
                 let cached = row.location == Location::Cache;
                 let label = if cached {
@@ -263,6 +291,27 @@ impl App {
         self.start(JobKind::Save(target), move |_| {
             let (row, warnings) = data::save(&cfg, &id, from, target)?;
             Ok(Done::Saved(index, Box::new(row), warnings))
+        })
+    }
+
+    fn start_fetch_pdf(&mut self, id: String, force: bool) -> Result<()> {
+        ensure!(self.job.is_none(), "任务进行中");
+        let worker_id = id.clone();
+        self.start(JobKind::FetchPdf, move |cancel| {
+            let exe = std::env::current_exe()?;
+            let mut cmd = Command::new(exe);
+            cmd.arg("fetch-pdf-worker").arg(&worker_id);
+            if force {
+                cmd.arg("--force");
+            }
+            let output = cmd
+                .stdin(cancel)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()?;
+            let reply: std::result::Result<remote::PdfFetchReport, (i32, String)> =
+                serde_json::from_slice(&output.stdout).context("PDF 拉取进程返回无效结果")?;
+            Ok(Done::Pdf(id, reply.map_err(|(_, message)| message)))
         })
     }
 
@@ -513,6 +562,12 @@ impl App {
                 }
                 Overlay::Group(form)
             }
+            Overlay::ConfirmPdf(id) => {
+                if key == Key::Char('y') {
+                    return self.start_fetch_pdf(id, true);
+                }
+                return Ok(());
+            }
             Overlay::DeleteGroup(i) => {
                 if key == Key::Char('y') {
                     let group = &self.groups[i];
@@ -620,12 +675,33 @@ impl App {
                 );
                 self.overlay = Some(Overlay::Remark(row.remark.clone(), row.remark.len()));
             }
+            Key::Char('P') => {
+                ensure!(self.job.is_none(), "任务进行中");
+                let row = self.current().context("请先选择一篇文献")?;
+                ensure!(
+                    row.location != Location::Remote,
+                    "请先按 g 缓存或按 i 入库，再拉取 PDF"
+                );
+                let id = row.id.clone();
+                if row.files.iter().any(|(role, _)| role == "pdf") {
+                    self.overlay = Some(Overlay::ConfirmPdf(id));
+                } else {
+                    self.start_fetch_pdf(id, false)?;
+                }
+            }
             Key::Char('M') => self.markdown(Change::Regenerate)?,
             Key::Char('U') => self.markdown(Change::Restore)?,
             Key::Esc => {
                 if self.job.as_ref().is_some_and(|j| j.kind == JobKind::Search) {
                     self.job = None;
                     self.status = "已取消搜索".into();
+                } else if self
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| j.kind == JobKind::FetchPdf)
+                {
+                    self.job = None;
+                    self.status = "已取消 PDF 拉取".into();
                 } else if self.results.is_some() {
                     self.browse(self.shelf)?;
                 }
@@ -684,7 +760,12 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             app.key(key.code)
         };
         match action {
-            Ok(Action::Quit) if app.job.as_ref().is_some_and(|j| j.kind != JobKind::Search) => {
+            Ok(Action::Quit)
+                if app
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| !matches!(j.kind, JobKind::Search | JobKind::FetchPdf)) =>
+            {
                 app.status = "等待后台任务完成，避免中断写入".into()
             }
             Ok(Action::Quit) => break,

@@ -1257,6 +1257,303 @@ fn promote_curate_flag_and_failure() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+fn fake_browser_script(dir: &Path, ok: bool) -> (PathBuf, PathBuf) {
+    let script = dir.join(if ok {
+        "browser-ok.sh"
+    } else {
+        "browser-fail.sh"
+    });
+    let log = dir.join(if ok {
+        "browser-ok.log"
+    } else {
+        "browser-fail.log"
+    });
+    let body = if ok {
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\ntarget=$(printf '%s' \"$1\" | sed -n 's/.*\"target\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$target\" ] || exit 5\nprintf '%%PDF-1.4\\n' > \"$target\"\ni=0\nwhile [ \"$i\" -lt 160 ]; do printf '%% browser fallback padding padding padding\\n' >> \"$target\"; i=$((i+1)); done\nprintf '%%%%EOF\\n' >> \"$target\"\nprintf '{{\"ok\":true,\"target\":\"%s\"}}\\n' \"$target\"\n",
+            log.display()
+        )
+    } else {
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\nprintf '{{\"ok\":false,\"code\":\"challenge\",\"message\":\"browser verification blocked\"}}\\n'\nexit 5\n",
+            log.display()
+        )
+    };
+    fs::write(&script, body).unwrap();
+    make_executable(&script);
+    (script, log)
+}
+
+fn fake_curl_pdf_tag(dir: &Path, name: &str, tag: &str) -> PathBuf {
+    let script = dir.join(name);
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nout=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--output\" ]; then out=\"$arg\"; fi\n  prev=\"$arg\"\ndone\n[ -n \"$out\" ] || exit 1\nprintf '%%PDF-1.4\\n%% {tag}\\n' > \"$out\"\ni=0\nwhile [ \"$i\" -lt 120 ]; do printf '%% padding padding padding\\n' >> \"$out\"; i=$((i+1)); done\nprintf '%%%%EOF\\n' >> \"$out\"\n"
+        ),
+    )
+    .unwrap();
+    make_executable(&script);
+    script
+}
+
+#[test]
+fn fetch_pdf_refetches_existing_work_with_browser_and_force() {
+    let (tmp, _corpus, data) = fixture();
+    let server = fake_alphaxiv("ok");
+    let curl_fail = fake_curl_failure(tmp.path());
+    let (browser_ok, browser_ok_log) = fake_browser_script(tmp.path(), true);
+    let (browser_fail, browser_fail_log) = fake_browser_script(tmp.path(), false);
+    run_ok(&data, &["init"]);
+
+    let mut missing = server.env();
+    missing.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    missing.push(("PAPERLIT_NO_BROWSER", "1".into()));
+    let out = run_env(
+        &data,
+        &["promote", "openalex:W123", "--curate", "--json"],
+        &missing,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = json(&out);
+    let work_id = work["work_id"].as_str().unwrap().to_string();
+    let before_files = work["files"].as_array().unwrap().len();
+    assert!(work["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["role"] != "pdf"));
+    let db_path = data.join("catalog.db");
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let status: String = db
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [format!("pdf-status:{work_id}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(status.contains("\"code\":\"network\""));
+    }
+    run_ok(
+        &data,
+        &["group", "add", "Keep", "--description", "preserved"],
+    );
+    run_ok(&data, &["group", "add-work", "Keep", &work_id]);
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+            rusqlite::params![format!("remark:{work_id}"), "保留备注"],
+        )
+        .unwrap();
+    }
+    let report_path = PathBuf::from(
+        json(&run_ok(&data, &["get", &work_id, "--json"]))["work"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["role"] == "remote-report")
+            .unwrap()["path"]
+            .as_str()
+            .unwrap(),
+    );
+    let report_before = fs::read(&report_path).unwrap();
+
+    // A failing interactive verification persists its reason and does not
+    // create a second work or alter attachments.
+    let mut fail = server.env();
+    fail.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    fail.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
+    fail.push((
+        "PAPERLIT_BROWSER_SCRIPT",
+        browser_fail.to_string_lossy().into_owned(),
+    ));
+    let out = run_env(&data, &["fetch-pdf", &work_id, "--json"], &fail);
+    assert_eq!(out.status.code(), Some(5));
+    let failed = json(&out);
+    assert_eq!(failed["code"], "challenge");
+    assert!(fs::read_to_string(&browser_fail_log)
+        .unwrap()
+        .contains("https://example.org/fixture.pdf"));
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let status: String = db
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [format!("pdf-status:{work_id}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(status.contains("\"code\":\"challenge\""));
+    }
+    let count: i64 = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM works", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // --no-browser never invokes the browser helper.
+    let mut plain = server.env();
+    plain.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    plain.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
+    plain.push((
+        "PAPERLIT_BROWSER_SCRIPT",
+        browser_ok.to_string_lossy().into_owned(),
+    ));
+    let out = run_env(&data, &["fetch-pdf", &work_id, "--no-browser"], &plain);
+    assert_eq!(out.status.code(), Some(5));
+    assert!(!browser_ok_log.exists());
+
+    // Successful fallback attaches a new PDF and Markdown to the same work,
+    // clears the failure, and preserves report, group, and remark metadata.
+    let helper = fake_pdf_helper(tmp.path());
+    let mut ok = server.env();
+    ok.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    ok.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
+    ok.push((
+        "PAPERLIT_BROWSER_SCRIPT",
+        browser_ok.to_string_lossy().into_owned(),
+    ));
+    ok.push(("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()));
+    let fetched = run_env(&data, &["fetch-pdf", &work_id, "--json"], &ok);
+    assert!(
+        fetched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let report = json(&fetched);
+    assert_eq!(report["work_id"], work_id.as_str());
+    let pdf = report["pdf"].as_str().unwrap();
+    assert!(pdf.ends_with(".pdf") && Path::new(pdf).is_file());
+    let current = report["current"].as_str().unwrap();
+    assert!(current.ends_with(".md") && Path::new(current).is_file());
+    assert_eq!(
+        fs::read_to_string(&browser_ok_log)
+            .unwrap()
+            .matches("example.org/fixture.pdf")
+            .count(),
+        1
+    );
+    let got = json(&run_ok(&data, &["get", &work_id, "--json"]));
+    assert_eq!(got["work"]["status"], "curated");
+    assert_eq!(got["work"]["origin"], "remote:openalex:W123");
+    let files = got["work"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), before_files + 2);
+    assert_eq!(fs::read(&report_path).unwrap(), report_before);
+    let keep = json(&run_ok(&data, &["group", "show", "Keep", "--json"]));
+    assert!(keep["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["work_id"] == work_id.as_str()));
+    let remark: String = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [format!("remark:{work_id}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remark, "保留备注");
+    let read = json(&run_ok(&data, &["read", &work_id, "--json"]));
+    assert!(read["text"].as_str().unwrap().contains("## Page 1"));
+    let status: Option<String> = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [format!("pdf-status:{work_id}")],
+            |r| r.get(0),
+        )
+        .ok();
+    assert!(status.is_none());
+
+    // Restore returns to the report; a later force fetch adds a new version
+    // without deleting the older PDF or report.
+    run_ok(&data, &["restore-md", &work_id]);
+    let restored = run_ok(&data, &["read", &work_id, "--path"]);
+    assert_eq!(
+        String::from_utf8_lossy(&restored.stdout).trim(),
+        report_path.to_string_lossy()
+    );
+    let out = run_env(&data, &["fetch-pdf", &work_id], &ok);
+    assert_eq!(out.status.code(), Some(1), "existing PDF needs --force");
+    let second = fake_curl_pdf_tag(tmp.path(), "curl-pdf-2.sh", "second-version");
+    let second_helper = tmp.path().join("pdf2md-second.sh");
+    fs::write(
+        &second_helper,
+        "#!/bin/sh\nprintf '## Page 1\\n\\n%s\\n' \"$(printf 'second converted text %.0s' $(seq 1 40))\"\n",
+    )
+    .unwrap();
+    make_executable(&second_helper);
+    let mut forced = ok;
+    forced.retain(|(key, _)| !matches!(*key, "PAPERLIT_CURL" | "PAPERLIT_PDF2MD"));
+    forced.push(("PAPERLIT_CURL", second.to_string_lossy().into_owned()));
+    forced.push((
+        "PAPERLIT_PDF2MD",
+        second_helper.to_string_lossy().into_owned(),
+    ));
+    let out = run_env(
+        &data,
+        &["fetch-pdf", &work_id, "--force", "--json"],
+        &forced,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let forced_report = json(&out);
+    assert_ne!(forced_report["pdf"].as_str().unwrap(), pdf);
+    assert!(Path::new(pdf).is_file());
+    assert!(
+        fs::read_to_string(forced_report["current"].as_str().unwrap())
+            .unwrap()
+            .contains("second converted text")
+    );
+    let pdfs: i64 = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM files WHERE work_id=?1 AND role='pdf'",
+            [&work_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pdfs, 2);
+
+    // Re-downloading identical bytes must not add another PDF attachment.
+    let out = run_env(
+        &data,
+        &["fetch-pdf", &work_id, "--force", "--json"],
+        &forced,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pdfs: i64 = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM files WHERE work_id=?1 AND role='pdf'",
+            [&work_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pdfs, 2);
+    assert_eq!(
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM works", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
 #[test]
 fn read_hot_path_resolves_markdown_and_notes() {
     let (_tmp, corpus, data) = fixture();

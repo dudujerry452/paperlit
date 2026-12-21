@@ -28,7 +28,7 @@ if grep -aFq "$HOME/" "$bin"; then
   echo "Refusing to ship a binary containing a build-home path" >&2
   exit 1
 fi
-git archive HEAD -- scripts/pdf2md.py scripts/pdf_native scripts/setup-pdf.py model/model.json model/LICENSE \
+git archive HEAD -- scripts/pdf2md.py scripts/pdf_native scripts/setup-pdf.py scripts/browser_guard.py scripts/pdf_fetch.py model/model.json model/LICENSE \
   vendor/markitdown/src vendor/markitdown/LICENSE vendor/markitdown/ThirdPartyNotices.md \
   LICENSE-OpenResearch README.md | tar -x -C "$share"
 git archive HEAD:.pi/skills paperlit | tar -x -C "$share/skill"

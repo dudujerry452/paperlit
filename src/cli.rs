@@ -160,6 +160,26 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// 为已有文献重新拉取 PDF 并转换 Markdown（不新建文献）。
+    FetchPdf {
+        work_id: String,
+        /// 已有 PDF 时另存新版本并重新拉取。
+        #[arg(long)]
+        force: bool,
+        /// 只走普通 HTTP，不弹出浏览器。
+        #[arg(long)]
+        no_browser: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true)]
+    FetchPdfWorker {
+        work_id: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        no_browser: bool,
+    },
     /// Fetch a remote paper's PDF + Markdown into a plain directory (no catalog write).
     Grab {
         /// Remote id: source:id, DOI, arXiv id, OpenAlex W…, or PMID.
@@ -304,6 +324,50 @@ pub fn run(cli: Cli) -> Result<()> {
             remote::source_worker(&source, &query, limit, detail)?;
         }
         Command::Launch { program, args } => crate::tui::launch(program, args)?,
+        Command::FetchPdfWorker {
+            work_id,
+            force,
+            no_browser,
+        } => {
+            remote::fetch_pdf_worker(&cfg, &work_id, force, no_browser)?;
+        }
+        Command::FetchPdf {
+            work_id,
+            force,
+            no_browser,
+            json,
+        } => match remote::refetch_pdf(&cfg, &work_id, force, !no_browser) {
+            Ok(report) => {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!("PDF 已拉取 · {} · {}", work_id, report.pdf.display());
+                    if let Some(md) = &report.md {
+                        println!("Markdown: {}", md.display());
+                    }
+                    for warning in &report.warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                    if report.can_restore {
+                        println!("恢复：paperlit restore-md {work_id}");
+                    }
+                }
+            }
+            Err(err) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": false,
+                            "work_id": work_id,
+                            "code": remote::reason_of(&err),
+                            "message": format!("{err:#}"),
+                        }))?
+                    );
+                }
+                return Err(err);
+            }
+        },
         Command::Init { json } => {
             let path = ingest::init(&cfg)?;
             if json {

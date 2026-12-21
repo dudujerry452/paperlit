@@ -82,6 +82,7 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
                 "M  根据 PDF 重新生成 MD 并切换（保留原件）".into(),
                 "U  恢复到上个版本（可逐次恢复）".into(),
+                "P  重新拉取 PDF（缺失直接拉取；已有 PDF 需确认，保留旧版）".into(),
             ];
             for cmd in &app.commands.custom {
                 lines.push(format!("{}  {}", cmd.key, cmd.label).into());
@@ -164,6 +165,19 @@ fn overlay(f: &mut Frame, app: &mut App) {
             f.render_widget(
                 Paragraph::new("Tab 切换 · Del 清空当前项 · Enter 保存 · Esc 取消")
                     .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                hints,
+            );
+        }
+        Some(Overlay::ConfirmPdf(_)) => {
+            let area = popup(f, 68, 6, "重新拉取 PDF？");
+            let [text, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            f.render_widget(
+                Line::from("该文献已有 PDF；新文件会另存，旧 PDF 和 Markdown 版本保留。"),
+                text,
+            );
+            f.render_widget(
+                Paragraph::new("如遇人机验证会弹出浏览器。\ny 确认重新拉取 · 其他键取消")
                     .wrap(Wrap { trim: true }),
                 hints,
             );
@@ -355,6 +369,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                 "正在根据 PDF 重新生成 MD…".into()
             }
             JobKind::Markdown(_) => "正在恢复上个版本…".into(),
+            JobKind::FetchPdf => "正在重新拉取 PDF…  如弹出浏览器请完成验证 · Esc 取消".into(),
             JobKind::Search => "正在搜索…  Esc 取消".into(),
         }
     } else if app.focus == Panel::Library && app.shelf >= SHELVES.len() {
@@ -377,11 +392,11 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             {
                 "g 缓存 · i 入本地库 · I 入库并精选"
             } else if app.current().is_some_and(|r| r.location == Location::Cache) {
-                "i 入本地库 · I 入库并精选 · b 备注 · c 星标 · M 重生成 MD · U 恢复上版"
+                "i 入本地库 · I 入库并精选 · b 备注 · c 星标 · P 拉取 PDF · M 重生成 MD"
             } else if app.current().is_some_and(|r| r.favorite) {
-                "c 移出精选 · a 分组 · b 备注 · M 重生成 MD · U 恢复上版"
+                "c 移出精选 · a 分组 · b 备注 · P 拉取 PDF · M 重生成 MD"
             } else {
-                "c 加入精选 · a 分组 · b 备注 · M 重生成 MD · U 恢复上版"
+                "c 加入精选 · a 分组 · b 备注 · P 拉取 PDF · M 重生成 MD"
             }
         }
     };

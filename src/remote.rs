@@ -1,7 +1,11 @@
 //! Native read-only retrieval; only explicit promote writes to the catalog.
 mod cnki;
+pub(crate) use pdf::fetch_pdf_worker;
+pub use pdf::refetch_pdf;
+pub(crate) use pdf::{pdf_failure, reason_of, PdfFetchReport};
 mod native;
 mod parallel;
+mod pdf;
 mod worker;
 pub use parallel::{SourceMatch, CHOICES};
 pub(crate) use worker::source_worker;
@@ -954,27 +958,16 @@ fn resolve_pdf_urls(source: &str, id: &str, result: &RemoteResult) -> Result<Vec
     Ok(urls)
 }
 
-fn pdf_target(cfg: &Config, source: &str, id: &str) -> PathBuf {
+pub(super) fn pdf_target(cfg: &Config, source: &str, id: &str) -> PathBuf {
     cfg.data_dir
         .join("remote")
         .join(source)
         .join(format!("{}.pdf", safe_id(id)))
 }
 
-/// Download the PDF if at least one source exposes it.  Returns `Ok(None)`
-/// when the source has no full-text PDF (e.g. closed-access OpenAlex works).
-fn fetch_pdf(
-    cfg: &Config,
-    source: &str,
-    id: &str,
-    result: &RemoteResult,
-) -> Result<Option<PathBuf>> {
-    fetch_pdf_to(source, id, result, &pdf_target(cfg, source, id))
-}
-
-/// Same as [`fetch_pdf`] but writes to an explicit target path, so `grab` can
+/// Same as `fetch_pdf` but writes to an explicit target path, so `grab` can
 /// reuse the whole resolution/download chain without touching the data dir.
-fn fetch_pdf_to(
+pub(super) fn fetch_pdf_to_with(
     source: &str,
     id: &str,
     result: &RemoteResult,
@@ -1002,7 +995,39 @@ fn fetch_pdf_to(
         cnki::download(result, target)?;
         return Ok(Some(target.to_path_buf()));
     }
-    Err(last_error.unwrap_or_else(|| fail(5, "no PDF URL succeeded")))
+    let err = last_error.unwrap_or_else(|| fail(5, "no PDF URL succeeded"));
+    let message = format!("{err:#}");
+    let reason = if message.contains("403")
+        || message.contains("429")
+        || message.to_ascii_lowercase().contains("challenge")
+    {
+        "challenge"
+    } else if message.contains("401") || message.to_ascii_lowercase().contains("login") {
+        "login"
+    } else if message.contains("not a PDF") || message.contains("did not return a PDF") {
+        "non-pdf"
+    } else {
+        "network"
+    };
+    Err(crate::error::fail_pdf(reason, message))
+}
+
+pub(super) fn scripts_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PAPERLIT_SCRIPTS_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let prefix = exe.parent()?.parent()?;
+    let bundled = prefix.join("share/paperlit/scripts");
+    if bundled.is_dir() {
+        return Some(bundled);
+    }
+    let target = prefix
+        .ancestors()
+        .take(3)
+        .find(|dir| dir.ends_with("target"))?;
+    let scripts = target.parent()?.join("scripts");
+    scripts.is_dir().then_some(scripts)
 }
 
 /// Promoted OpenAlex/PubMed entries often contain only metadata + abstract.
@@ -1106,6 +1131,9 @@ fn ensure_promoted_assets(
         return Ok(());
     };
     let has_pdf = work.files.iter().any(|f| f.role == "pdf");
+    if has_pdf {
+        pdf::clear_pdf_failure(conn, work_id)?;
+    }
     let has_md = work.files.iter().any(|f| f.role == "md");
     let remote_text = work
         .files
@@ -1132,10 +1160,13 @@ fn ensure_promoted_assets(
             result.doi = work.doi.clone();
             result
         };
-        match fetch_pdf(cfg, source, id, &result) {
-            Ok(path) => path,
+        match pdf::fetch_pdf_hybrid(source, id, &result, &pdf_target(cfg, source, id), true) {
+            Ok(path) => Some(path),
             Err(err) => {
                 warn(format!("PDF download skipped: {err}"));
+                if let Err(record_err) = pdf::store_failure(conn, work_id, &err) {
+                    warn(format!("could not record PDF failure: {record_err}"));
+                }
                 None
             }
         }
@@ -1191,6 +1222,7 @@ fn ensure_promoted_assets(
             },
         )?;
     }
+    pdf::clear_pdf_failure(&tx, work_id)?;
     record_event(
         &tx,
         "promote-assets",
@@ -1260,13 +1292,16 @@ pub(crate) fn promote_with_warnings(
     check_identifiers(&conn, &result)?;
     let work_id = make_work_id(&conn, &result)?;
     let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
-    let pdf = match fetch_pdf(cfg, &source, &id, &result) {
-        Ok(path) => path,
-        Err(err) => {
-            warn(format!("PDF download skipped: {err}"));
-            None
-        }
-    };
+    let mut pdf_failure = None;
+    let pdf =
+        match pdf::fetch_pdf_hybrid(&source, &id, &result, &pdf_target(cfg, &source, &id), true) {
+            Ok(path) => Some(path),
+            Err(err) => {
+                warn(format!("PDF download skipped: {err}"));
+                pdf_failure = Some(err);
+                None
+            }
+        };
     cnki::supplement(&mut result, pdf.as_deref());
     let content = render_report(&result);
     let path = report_path(cfg, &source, &id);
@@ -1395,6 +1430,9 @@ pub(crate) fn promote_with_warnings(
             },
         )?;
     }
+    if pdf.is_some() {
+        pdf::clear_pdf_failure(&tx, &work_id)?;
+    }
     record_event(
         &tx,
         "promote",
@@ -1411,6 +1449,9 @@ pub(crate) fn promote_with_warnings(
         }),
     )?;
     tx.commit()?;
+    if let Some(err) = pdf_failure {
+        pdf::record_pdf_failure(cfg, &work_id, &err);
+    }
     db::rebuild_fts(&conn)?;
     load_work(&conn, &work_id)?.ok_or_else(|| not_found(format!("work {work_id} disappeared")))
 }
@@ -1507,8 +1548,8 @@ pub(crate) fn grab_with_warnings(
     let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
 
     let pdf_path = dir.join("paper.pdf");
-    let pdf = match fetch_pdf_to(&source, &id, &result, &pdf_path) {
-        Ok(path) => path,
+    let pdf = match pdf::fetch_pdf_hybrid(&source, &id, &result, &pdf_path, true) {
+        Ok(path) => Some(path),
         Err(err) => {
             warn(format!("PDF download skipped: {err}"));
             None

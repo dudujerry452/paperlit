@@ -138,6 +138,13 @@ for _ in range(200):
         wait_for(lambda: '文献备注 · test1' not in tmux('capture-pane', '-p'))
         expect('备注: 另一个终端', 'R')
         expect('备注: 复核第3页', 'b', 'DC', '复核第3页', 'Enter')
+        # P asks before replacing an existing PDF; cancelling leaves it intact.
+        expect('重新拉取 PDF？', 'P')
+        tmux('send-keys', 'n')
+        wait_for(lambda: '重新拉取 PDF？' not in tmux('capture-pane', '-p'))
+        expect('错误 · 该文献没有远端来源', 'P', 'y')
+        assert all(p.is_file() for p in paths)
+        assert db.execute("SELECT count(*) FROM files WHERE work_id='test1' AND role='pdf'").fetchone() == (1,)
         # Library shortcuts only affect real groups. Test a rename across the sort
         # boundary, reuse of the old name and removal of the last membership.
         expect('内置文献库不能编辑或删除', '1', 'd')

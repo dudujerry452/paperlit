@@ -7,6 +7,8 @@ use anyhow::Error;
 pub struct ExitCodeErr {
     pub code: i32,
     pub message: String,
+    /// Optional machine-readable reason for PDF download failures.
+    pub reason: Option<String>,
 }
 
 impl ExitCodeErr {
@@ -14,7 +16,12 @@ impl ExitCodeErr {
         Self {
             code,
             message: message.into(),
+            reason: None,
         }
+    }
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
     }
     pub fn usage(msg: impl Into<String>) -> Self {
         Self::new(2, msg)
@@ -34,6 +41,10 @@ impl fmt::Display for ExitCodeErr {
 }
 
 impl std::error::Error for ExitCodeErr {}
+
+pub fn fail_pdf(reason: &str, message: impl Into<String>) -> Error {
+    Error::new(ExitCodeErr::new(5, message).with_reason(reason))
+}
 
 pub fn fail(code: i32, message: impl Into<String>) -> Error {
     Error::new(ExitCodeErr::new(code, message))

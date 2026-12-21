@@ -32,11 +32,12 @@ jobs:
           python-version: '3.12'
       - run: cargo fmt --check
       - run: cargo test --locked
-      - name: Offline CNKI fixtures
+      - name: Offline browser fixtures
         run: |
           python3 -m pip install beautifulsoup4==4.14.3 playwright==1.57.0
           python3 -m playwright install --with-deps chromium
           python3 -B tests/cnki_browser.py -v
+          python3 -B tests/pdf_browser.py -v
 
   publish:
     if: >-

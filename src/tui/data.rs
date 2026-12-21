@@ -338,6 +338,15 @@ impl Row {
         {
             parts.push("MD: 重新生成版 · U 恢复上版".into());
         }
+        if matches!(w.status.as_str(), "curated" | "remote-cache")
+            && !w.files.iter().any(|f| f.role == "pdf")
+        {
+            let label = match remote::pdf_failure(&conn, &self.id)? {
+                Some(failure) => format!("PDF: 缺少 · {}", failure.label()),
+                None => "PDF: 缺少".into(),
+            };
+            parts.push(label);
+        }
         self.groups = w.groups;
         if !self.groups.is_empty() {
             parts.push(format!("分组: {}", self.groups.join(" · ")));

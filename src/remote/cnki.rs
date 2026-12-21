@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use serde::{de::DeserializeOwned, Deserialize};
 
-use super::{is_pdf, Citation, RemoteResult};
+use super::{is_pdf, scripts_dir, Citation, RemoteResult};
 use crate::error::fail;
 
 pub(super) fn journal_id(url: &str) -> Option<String> {
@@ -70,10 +70,19 @@ fn run<T: DeserializeOwned>(
     let python = env::var_os("PAPERLIT_CNKI_PYTHON")
         .or_else(|| env::var_os("PAPERLIT_PYTHON"))
         .unwrap_or_else(|| "python3".into());
-    let output = Command::new(python)
-        .args(["-c", include_str!("../../scripts/cnki.py"), action, value])
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", include_str!("../../scripts/cnki.py"), action, value])
         .arg(arg)
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if let Some(dir) = scripts_dir() {
+        let mut paths = dir.into_os_string();
+        if let Some(old) = env::var_os("PYTHONPATH") {
+            paths.push(":");
+            paths.push(old);
+        }
+        cmd.env("PYTHONPATH", paths);
+    }
+    let output = cmd
         .output()
         .context("CNKI: Python missing; use nix develop .#cnki")?;
     if !output.status.success() {
