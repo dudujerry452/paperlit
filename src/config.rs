@@ -119,7 +119,7 @@ fn nonempty(value: Option<&str>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn expand_path(raw: &str) -> PathBuf {
+pub(crate) fn expand_path(raw: &str) -> PathBuf {
     let raw = raw.trim();
     if raw == "~" {
         if let Ok(home) = home_dir() {

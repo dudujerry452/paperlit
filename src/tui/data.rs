@@ -1,5 +1,5 @@
 //! List queries fetch only headings. Resolve files and authors for the selected work.
-use std::{collections::HashSet, path::PathBuf};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 
@@ -266,7 +266,7 @@ pub(super) struct Row {
     pub remark: String,
     pub note: String,
     pub details: String,
-    pub files: Vec<(String, PathBuf)>,
+    pub files: Vec<crate::attachments::Slot>,
     pub groups: Vec<String>,
 }
 
@@ -320,6 +320,7 @@ impl Row {
         }
         let conn = db::open_optional_readonly(&cfg.db_path())?.context("文献库未初始化")?;
         let w = db::load_work(&conn, &self.id)?.context("文献已变动，请按 R 刷新")?;
+        let attachment_slots = crate::attachments::slots(cfg, &w);
         if matches!(w.status.as_str(), "curated" | "remote-cache") {
             self.remark = remark(&conn, &self.id)?;
         }
@@ -347,7 +348,7 @@ impl Row {
             };
             parts.push(label);
         }
-        self.groups = w.groups;
+        self.groups = w.groups.clone();
         if !self.groups.is_empty() {
             parts.push(format!("分组: {}", self.groups.join(" · ")));
         } else if w.status == "curated" {
@@ -358,18 +359,13 @@ impl Row {
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        let mut files = w.files;
-        files.sort_by_key(crate::read::priority);
-        self.files = files
-            .into_iter()
-            .filter(|f| matches!(f.role.as_str(), "pdf" | "md" | "note" | "remote-report"))
-            .map(|f| (f.role, f.path))
-            .collect();
-        self.files.sort_by_key(|(role, _)| match role.as_str() {
-            "pdf" => 0,
-            "md" | "remote-report" => 1,
-            _ => 2,
-        });
+        self.files = attachment_slots;
         Ok(())
+    }
+
+    pub fn has_pdf(&self) -> bool {
+        self.files
+            .iter()
+            .any(|slot| slot.file.as_ref().is_some_and(|file| file.role == "pdf"))
     }
 }

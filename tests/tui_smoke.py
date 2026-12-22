@@ -324,6 +324,48 @@ for _ in range(200):
         wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(paths[1]))
         assert generated.is_file()
         expect('没有可恢复的上个版本', 'U')
+
+        # Attachment panel: official slots are fixed, user attachments are CRUD
+        # only, and deleting never removes the file on disk.
+        extra1 = root / 'user-extra.txt'
+        extra2 = root / 'user-replaced.md'
+        extra1.write_text('first user file')
+        extra2.write_text('# replaced user file\n')
+        expect('PDF pull  缺失', '4', 'Home')
+        screen = expect('添加用户附件', 'n')
+        expect('已添加用户附件 · user-extra.txt', str(extra1), 'Enter')
+        assert db.execute("SELECT role,path FROM files WHERE work_id='test1' AND path=?", (str(extra1),)).fetchone() == ('note', str(extra1))
+        expect('替换用户附件 · user-extra.txt', 'e')
+        expect('已替换用户附件 · user-replaced.md', str(extra2), 'Enter')
+        assert db.execute("SELECT role,path FROM files WHERE work_id='test1' AND path=?", (str(extra2),)).fetchone() == ('md', str(extra2))
+        assert not db.execute("SELECT 1 FROM files WHERE path=?", (str(extra1),)).fetchone()
+        assert extra1.is_file() and extra2.is_file()
+        expect('删除附件？', 'd')
+        tmux('send-keys', 'n')
+        wait_for(lambda: '删除附件？' not in tmux('capture-pane', '-p'))
+        assert db.execute("SELECT 1 FROM files WHERE path=?", (str(extra2),)).fetchone()
+        expect('不会自动重建', 'd')
+        screen = expect('已删除附件 · 用户附件', 'y')
+        assert not db.execute("SELECT 1 FROM files WHERE path=?", (str(extra2),)).fetchone()
+        assert extra1.is_file() and extra2.is_file()
+
+        # Markdown pull is an official slot: delete the cached report row, then
+        # Enter on the missing placeholder re-fetches it without a new work.
+        expect('精确 · Fixture search result', 'Escape', 'f', 'Fixture search result', 'Enter')
+        cached_work = cached
+        expect('Markdown pull', '4')
+        expect('官方附件，不能修改', 'e')
+        report_before = db.execute("SELECT count(*) FROM files WHERE work_id=? AND role='remote-report'", (cached_work,)).fetchone()[0]
+        assert report_before == 1
+        expect('删除附件？', 'd')
+        screen = expect('已删除附件 · Markdown pull', 'y')
+        assert '可按 Enter 重建' in screen, screen
+        assert db.execute("SELECT count(*) FROM files WHERE work_id=? AND role='remote-report'", (cached_work,)).fetchone()[0] == 0
+        screen = expect('已重新拉取 Markdown pull', 'Enter')
+        assert db.execute("SELECT count(*) FROM files WHERE work_id=? AND role='remote-report'", (cached_work,)).fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM works WHERE work_id=?", (cached_work,)).fetchone()[0] == 1
+        expect('Sample Paper', 'Escape', 'f', 'test1', 'Enter')
+
         tmux('resize-window','-x','54','-y','14')
         expect('Sample Paper', 'Escape')
         tmux('send-keys', 'q')

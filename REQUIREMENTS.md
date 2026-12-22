@@ -143,7 +143,7 @@
 - **FR-PDF-7** 提取失败不得破坏原 PDF 或已有 md。
 - **FR-PDF-8** 原生路径使用 pypdfium2，Pillow 提取插图，可选 Node.js + KaTeX 检查语法；后备依赖 `pdfminer.six` 等。转换时不联网。
 - **FR-PDF-9** 不引入 `pymupdf4llm` 作为运行时依赖。
-- **FR-PDF-10** `regen-md <work_id>` / TUI `M` 复用本地或缓存的 PDF，生成独立版本，正文有效才切换。旧 MD 与报告、笔记和 PDF 原件保留；不改变文献 ID、来源、分组、星标与状态。
+- **FR-PDF-10** `regen-md <work_id>` / TUI `M` 复用本地或缓存的 PDF，生成独立版本，正文有效才切换。若当前没有可用 PDF，先自动调用 `fetch-pdf` 流程拉取 PDF，再生成并切换；拉取或转换失败不凭空生成。旧 MD 与报告、笔记和 PDF 原件保留；不改变文献 ID、来源、分组、星标与状态。
 - **FR-PDF-11** `restore-md <work_id>` / TUI `U` 逐次恢复到上个版本，直至原始附件状态。两条命令支持 JSON；操作失败不改变当前选择，切换后不得检索到旧 MD 的语义片段，不自动执行索引重建。
 - **FR-PDF-12** `fetch-pdf <work_id> [--force] [--no-browser] [--json]` / TUI `P` 为已有本地文献或远端缓存重新拉取 PDF 并转换 Markdown，不新建 work，不改变来源、状态、分组、星标、短备注；默认拒绝已有 PDF，`--force`/`y` 确认后另存并保留旧 PDF、报告和 Markdown 版本，字节相同时不新增版本。下载先走普通 HTTP，失败且允许图形浏览器时使用共享真实 Chrome 适配器（Patchright 驱动 + 用户配置的 Chrome 可执行文件）弹出可见窗口，让用户手工完成 Cloudflare 验证或登录；真实 Chrome 路径缺失或不可执行时拉取直接失败（`chrome-unconfigured` / `chrome-missing`），提示按 `5` 打开设置页检查时 `chrome_path`，不得静默改用内置 Chromium。浏览器逻辑集中在共享适配器，来源适配器只提供候选 URL 和范围校验；不保存密码，真实 Chrome 使用限定来源/域名的独立持久化 profile（0700）放在用户浏览器缓存下，CNKI 仍使用内置 Chromium 与限定域 JSON 会话。验证按 `browser_timeout` 超时，拒绝循环时明确报错；WSL/无图形环境明确报错。失败类别持久化到 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示，成功后清除。
 
@@ -153,6 +153,14 @@
 - **FR-NOTE-2** `notes/inbox/` 放未整理笔记；没有 `work_id` 也可被语义索引。
 - **FR-NOTE-3** 笔记是 work 的 0..N 附件，不强制每篇论文都有笔记。
 - **FR-NOTE-4** 笔记与全文使用同一套 chunk/索引机制。
+
+### FR-ATTACH：附件与官方字段
+
+- **FR-ATTACH-1** 附件分两类：paperlit 官方字段附件与用户导入附件。官方字段有三个：**PDF pull**（远端拉取的 PDF，位于数据目录 `remote/`）、**Markdown pull**（远端拉取的 Markdown 报告，`role=remote-report`）、**Markdown generation**（由 PDF 生成或重新生成的 Markdown，`role=md` 且 `text_quality=regenerated` 或位于数据目录 `text/` 下）。用户导入附件保留原路径，按扩展名登记为 `pdf`/`md`/`figure`/`note`，不进入这些托管目录。
+- **FR-ATTACH-2** 三个官方字段可删除后重建：PDF pull 用 `fetch-pdf`/TUI `P` 或附件面板缺失占位 Enter；Markdown pull 用 `fetch-md <work_id>`/附件面板缺失占位 Enter；Markdown generation 用 `regen-md`/TUI `M` 或附件面板缺失占位 Enter。删除附件只解除 catalog 关联，不删除磁盘文件、其他附件、分组、星标、短备注或文献 ID；重建复用原 work，不新建文献。
+- **FR-ATTACH-3** Markdown generation 启动时必须已有可用 PDF；若 `pdf` 缺失则先自动执行 PDF 拉取流程，再转换并切换。拉取失败或转换后正文不足时不生成假 Markdown。
+- **FR-ATTACH-4** 用户导入附件可添加、替换、删除；添加/替换只登记本机已有文件路径，不复制、不改写原文件；删除只解除关联，不删除磁盘文件，也不自动重建。官方字段附件不可修改路径/替换，只能删除后重建。
+- **FR-ATTACH-5** 附件面板始终显示三个官方槽位（缺失时显示缺失占位）和用户附件；局部快捷键 `n` 添加用户附件、`e` 替换选中用户附件、`d` 后按 `y` 确认删除选中附件、`Enter` 打开已有附件或重建选中的缺失官方槽位。附件面板的局部键优先于自定义命令；离开附件面板后其他面板的 `n/e/d` 与自定义命令保持原语义。
 
 ### FR-PROV：来源与资产状态
 
@@ -238,7 +246,7 @@
 - **FR-TUI-5** 精选文献仅包含手动加星条目。本地文献或远端缓存按 `c` 切换星标，状态持久保存到 `tags` 的 `paperlit:favorite` 标签。取消星标不删除条目、附件或其他标签；星标与检索、来源、状态和分组独立。
 - **FR-TUI-6** 默认打开“本地文献库”，只含 `curated`。远端结果按 `g` 持久保存为 `remote-cache`，不改变命令行 `grab` 的临时抓取语义。远端结果或缓存按 `i` 正式入库，`I` 额外加星。缓存转入本地复用原 work 和附件；入库后 `f` 或 `/` 立即可查。
 - **FR-TUI-7** “# 未分组”动态显示没有任何分组关系的本地文献。加入任一组或离开最后一组时自动更新，不创建真实分组。
-- **FR-TUI-8** 左栏 n 新建、e 编辑、d 删除自定义组，删除时显示组名和成员数，只有 y 确认；删除后切到“# 未分组”。其他面板的自定义命令不受影响。
+- **FR-TUI-8** 左栏 n 新建、e 编辑、d 删除自定义组，删除时显示组名和成员数，只有 y 确认；删除后切到“# 未分组”。其他面板的自定义命令不受影响；附件面板的 n/e/d 为附件局部键，详见 FR-ATTACH。
 - **FR-TUI-9** 本地文献和远端缓存每篇可保存一条短备注（`meta` 中的 `remark:<work_id>`），在详情顶部显示。按 `b` 编辑，Enter 保存，Esc 取消，空白保存即删除。备注独立于笔记附件、分组、星标、正文版本与检索，缓存转入本地后保留。不自动缓存或入库，不在事件日志中保存备注内容。
 - **FR-TUI-10** 选中本地文献或远端缓存按 `P` 拉取缺失 PDF；已有 PDF 时显示确认弹窗，只有 `y` 才重新拉取。后端在独立进程组运行并可通过 Esc 取消；弹窗等待人工验证期间终端保持响应，完成后刷新当前文献。远端未缓存结果需先 `g`/`i`。未配置或无效真实 Chrome 路径时失败，并提示按 `5` 打开设置页。
 - **FR-TUI-11** 按 `5` 打开独立全屏设置页，与 1–4 主屏切换；`Esc` 或 `1–4` 返回主屏并保留原文献库、选中项和滚动位置。可编辑项：`chrome_path`、`browser_timeout`（0–86400 秒）、`remote_source`、`grab_dir`、`allow_browser`；`Enter` 编辑或切换布尔项，`j/k` 选择，`R` 重新读取；显示每项来源（内置默认/Nix 默认/用户/环境变量）、Chrome 路径可用性以及只读的数据目录、数据库、模型目录、浏览器缓存和配置文件路径。
@@ -257,6 +265,7 @@ paperlit grab <remote-id> [--dest <dir>] [--json]
 paperlit promote <remote-id> [--curate] [--json]
 paperlit curate <work_id>
 paperlit fetch-pdf <work_id> [--force] [--no-browser] [--json]
+paperlit fetch-md <work_id> [--json]
 paperlit group add <name> --description <text> [--json]
 paperlit group list [--json]
 paperlit group show <name> [--json]
@@ -436,6 +445,7 @@ events(id, ts, action, work_id, detail_json)
 - 删除为 `archived`，不物理删除。
 - group name 唯一；删除组只删成员关系。
 - `grab` 不产生任何 catalog 行。
+- 官方附件字段（PDF pull / Markdown pull / Markdown generation）可删除后重建；删除只移除 `files` 关联，磁盘文件保留；用户附件删除后不自动重建。
 
 ## 10. 目录与数据位置
 

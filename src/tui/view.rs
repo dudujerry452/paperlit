@@ -80,9 +80,9 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "左栏：n 新建分组 · e 编辑组名和说明 · d 删除分组（y 确认）".into(),
                 "a  加入或移出分组 · # 未分组 显示无分组的本地文献".into(),
                 Line::from("打开").cyan().bold(),
-                "o  选中附件 · p  PDF · m  Markdown / 笔记 / 报告".into(),
-                "M  根据 PDF 重新生成 MD 并切换（保留原件）".into(),
-                "U  恢复到上个版本（可逐次恢复）".into(),
+                "o  选中附件 · p  PDF · m  MD · 4 附件 n 添加 e 替换 d 删除".into(),
+                "M  根据 PDF 重新生成 MD 并切换（无 PDF 先自动拉取）".into(),
+                "U  逐次恢复上版 · 官方附件删除后文件保留，缺失按 Enter 重建".into(),
                 "P  重新拉取 PDF（缺失直接拉取；已有 PDF 需确认，保留旧版）".into(),
                 "5  全屏设置页（Esc 返回主屏）：Chrome 路径、验证超时、远端来源、抓取目录、浏览器验证".into(),
             ];
@@ -190,6 +190,59 @@ fn overlay(f: &mut Frame, app: &mut App) {
                     .wrap(Wrap { trim: true }),
                 hints,
             );
+        }
+        Some(Overlay::AttachPath(draft, cursor)) => {
+            let area = popup(f, 76, 5, "添加用户附件");
+            let [field, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            let (before, after) = draft.split_at(*cursor);
+            let shift = Span::raw(before)
+                .width()
+                .saturating_sub(field.width.saturating_sub(1) as usize);
+            let line = Line::from(vec![
+                before.into(),
+                Span::raw("▏").light_green(),
+                after.into(),
+            ]);
+            f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
+            f.render_widget(
+                Paragraph::new("输入本机文件路径（支持 ~），Enter 关联到当前文献 · Esc 取消")
+                    .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                hints,
+            );
+        }
+        Some(Overlay::ReplacePath(_file_id, label, draft, cursor)) => {
+            let area = popup(f, 76, 5, &format!("替换用户附件 · {label}"));
+            let [field, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            let (before, after) = draft.split_at(*cursor);
+            let shift = Span::raw(before)
+                .width()
+                .saturating_sub(field.width.saturating_sub(1) as usize);
+            let line = Line::from(vec![
+                before.into(),
+                Span::raw("▏").light_green(),
+                after.into(),
+            ]);
+            f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
+            f.render_widget(
+                Paragraph::new("输入新的本机路径，Enter 替换关联文件 · Esc 取消")
+                    .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                hints,
+            );
+        }
+        Some(Overlay::DeleteFile {
+            label, official, ..
+        }) => {
+            let area = popup(f, 68, 6, "删除附件？");
+            let [name, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            f.render_widget(Line::from(label.as_str()).yellow(), name);
+            let note = if *official {
+                "只解除附件关联，磁盘文件保留；该官方字段缺失后可在附件面板按 Enter 重建。\ny 确认删除 · 其他键取消"
+            } else {
+                "用户附件删除后不会自动重建；只解除关联，磁盘原文件保留。\ny 确认删除 · 其他键取消"
+            };
+            f.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), hints);
         }
         Some(Overlay::ConfirmPdf(_)) => {
             let area = popup(f, 68, 6, "重新拉取 PDF？");
@@ -528,16 +581,32 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                         let hint = if row.location == Location::Remote {
                             "g 缓存 · i 入本地库"
                         } else {
-                            "暂无 PDF 或 Markdown"
+                            "暂无附件 · n 添加用户附件"
                         };
                         f.render_widget(Line::from(hint).yellow(), inner);
                     } else {
                         let files = row
                             .files
                             .iter()
-                            .map(|(role, path)| {
-                                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                                Line::from(format!("{role}  {name}"))
+                            .map(|slot| match &slot.file {
+                                Some(file) => {
+                                    let name =
+                                        file.path.file_name().unwrap_or_default().to_string_lossy();
+                                    Line::from(format!("{}  {name}", slot.kind.label()))
+                                }
+                                None => {
+                                    let action = match slot.kind {
+                                        crate::attachments::AttachmentKind::PdfPull
+                                        | crate::attachments::AttachmentKind::MdPull => "拉取",
+                                        crate::attachments::AttachmentKind::MdGenerated => "生成",
+                                        crate::attachments::AttachmentKind::User => "添加",
+                                    };
+                                    Line::from(format!(
+                                        "{}  缺失 · Enter {action}",
+                                        slot.kind.label()
+                                    ))
+                                    .yellow()
+                                }
                             })
                             .collect();
                         list(f, inner, files, app.file, focused);
@@ -556,6 +625,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                 "正在根据 PDF 重新生成 MD…".into()
             }
             JobKind::Markdown(_) => "正在恢复上个版本…".into(),
+            JobKind::MarkdownPull => "正在重新拉取 Markdown pull…".into(),
             JobKind::FetchPdf => "正在重新拉取 PDF…  如弹出浏览器请完成验证 · Esc 取消".into(),
             JobKind::Search => "正在搜索…  Esc 取消".into(),
         }
@@ -564,13 +634,16 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     } else {
         app.current()
             .and_then(|r| r.files.get(app.file))
-            .map(|(_, p)| p.display().to_string())
+            .map(|slot| match &slot.file {
+                Some(file) => file.path.display().to_string(),
+                None => format!("{} · 缺失（Enter 重建）", slot.kind.label()),
+            })
             .unwrap_or_default()
     };
     f.render_widget(Line::from(message).yellow(), status);
     let local = match app.focus {
         Panel::Library => "n 新建组 · e 编辑组 · d 删除组 · Enter 选库",
-        Panel::Files => "Enter 打开 · M 重生成 MD · U 恢复上版",
+        Panel::Files => "n 添加用户附件 · e 替换 · d 删除 · Enter 打开/重建",
         Panel::Details => "↑↓ 滚动",
         Panel::Papers => {
             if app

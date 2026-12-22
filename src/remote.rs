@@ -1605,6 +1605,86 @@ pub(crate) fn grab_with_warnings(
     })
 }
 
+/// Rebuild the official Markdown-pull attachment (remote report) for an
+/// existing work.  This only refreshes `remote-report`; PDF and generated
+/// Markdown versions, groups, stars and remarks stay untouched.
+pub fn refetch_markdown_pull(cfg: &Config, work_id: &str) -> Result<Work> {
+    let Some(mut conn) = db::open_optional_rw_migrated(&cfg.db_path())? else {
+        return Err(unavailable("catalog not initialized; run `paperlit init`"));
+    };
+    let work =
+        load_work(&conn, work_id)?.ok_or_else(|| not_found(format!("work {work_id} not found")))?;
+    if work.status == "archived" {
+        return Err(fail(1, format!("work {work_id} is archived")));
+    }
+    if work.status != "curated" && work.status != "remote-cache" {
+        return Err(fail(1, "仅支持本地文献和已缓存文献"));
+    }
+    let source = if work.source == "local" {
+        work.origin
+            .strip_prefix("remote:")
+            .and_then(|s| s.split(':').next())
+            .unwrap_or("local")
+            .to_string()
+    } else {
+        work.source.clone()
+    };
+    let remote_id = work
+        .source_id
+        .clone()
+        .or_else(|| {
+            work.origin
+                .strip_prefix("remote:")
+                .and_then(|s| s.split_once(':'))
+                .map(|(_, id)| id.to_owned())
+        })
+        .ok_or_else(|| fail(2, "该文献没有远端来源，无法重新拉取 Markdown"))?;
+    if source == "local" {
+        return Err(fail(2, "该文献没有远端来源，无法重新拉取 Markdown"));
+    }
+    let result = fetch_paper(&source, &remote_id)?;
+    let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
+    let content = render_report(&result);
+    let path = report_path(cfg, &source, &remote_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // Rebuilding an official slot intentionally refreshes the report even when
+    // the previous file was kept on disk after the catalog row was deleted.
+    let tmp = path.with_extension(format!("md.tmp-{}", std::process::id()));
+    fs::write(&tmp, content.as_bytes())?;
+    if let Err(err) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("replacing {}", path.display()));
+    }
+    let ts = now();
+    let tx = conn.transaction()?;
+    insert_file(
+        &tx,
+        work_id,
+        &path,
+        ts,
+        FileInsert {
+            role: "remote-report",
+            text_status: "available",
+            text_quality: abstract_only.then_some("abstract-only"),
+            pages: None,
+        },
+    )?;
+    record_event(
+        &tx,
+        "fetch-md-pull",
+        Some(work_id),
+        &serde_json::json!({
+            "source": source,
+            "id": remote_id,
+            "path": path,
+        }),
+    )?;
+    tx.commit()?;
+    load_work(&conn, work_id)?.ok_or_else(|| not_found(format!("work {work_id} disappeared")))
+}
+
 pub fn curate(cfg: &Config, work_id: &str) -> Result<Work> {
     let Some(mut conn) = open_optional_rw(&cfg.db_path())? else {
         return Err(unavailable("catalog not initialized; run `paperlit init`"));

@@ -1268,6 +1268,163 @@ fn promote_curate_flag_and_failure() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+#[test]
+fn fetch_md_rebuilds_official_markdown_pull() {
+    let (tmp, _corpus, data) = fixture();
+    let server = fake_alphaxiv("ok");
+    let curl_fail = fake_curl_failure(tmp.path());
+    run_ok(&data, &["init"]);
+
+    let mut missing_pdf = server.env();
+    missing_pdf.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    missing_pdf.push(("PAPERLIT_NO_BROWSER", "1".into()));
+    let out = run_env(
+        &data,
+        &["promote", "openalex:W123", "--curate", "--json"],
+        &missing_pdf,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = json(&out);
+    let work_id = work["work_id"].as_str().unwrap().to_string();
+    let report_path = PathBuf::from(
+        work["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["role"] == "remote-report")
+            .unwrap()["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(report_path.is_file());
+
+    // Simulate deleting the official Markdown pull attachment record while the
+    // file on disk is preserved (the attachment panel's delete semantics).
+    {
+        let db = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
+        db.execute(
+            "DELETE FROM files WHERE work_id=?1 AND role='remote-report'",
+            [&work_id],
+        )
+        .unwrap();
+    }
+    assert!(
+        !json(&run_ok(&data, &["get", &work_id, "--json"]))["work"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["role"] == "remote-report")
+    );
+
+    let out = run_env(&data, &["fetch-md", &work_id, "--json"], &server.env());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rebuilt = json(&out);
+    assert_eq!(rebuilt["work_id"], work_id);
+    let files = rebuilt["files"].as_array().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .filter(|f| f["role"] == "remote-report")
+            .count(),
+        1
+    );
+    assert_eq!(
+        files.iter().filter(|f| f["role"] == "pdf").count(),
+        0,
+        "rebuilding Markdown pull must not fetch PDF"
+    );
+    let report = files.iter().find(|f| f["role"] == "remote-report").unwrap();
+    assert_eq!(report["path"], report_path.to_string_lossy().as_ref());
+    assert!(fs::read_to_string(&report_path)
+        .unwrap()
+        .contains("Remote FGF Paper"));
+    let db = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
+    let events: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE action='fetch-md-pull' AND work_id=?1",
+            [&work_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 1);
+}
+
+#[test]
+fn regen_md_auto_pulls_pdf_when_missing() {
+    let (tmp, _corpus, data) = fixture();
+    let server = fake_alphaxiv("ok");
+    let curl_fail = fake_curl_failure(tmp.path());
+    let helper = fake_pdf_helper(tmp.path());
+    run_ok(&data, &["init"]);
+
+    let mut missing_pdf = server.env();
+    missing_pdf.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    missing_pdf.push(("PAPERLIT_NO_BROWSER", "1".into()));
+    let out = run_env(
+        &data,
+        &["promote", "openalex:W123", "--curate", "--json"],
+        &missing_pdf,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = json(&out);
+    let work_id = work["work_id"].as_str().unwrap().to_string();
+    assert!(!work["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["role"] == "pdf"));
+    run_ok(
+        &data,
+        &["group", "add", "Keep", "--description", "preserved"],
+    );
+    run_ok(&data, &["group", "add-work", "Keep", &work_id]);
+
+    let mut env = server.env();
+    env.push((
+        "PAPERLIT_CURL",
+        fake_curl_pdf(tmp.path()).to_string_lossy().into_owned(),
+    ));
+    env.push(("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()));
+    let out = run_env(&data, &["regen-md", &work_id, "--json"], &env);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let changed = json(&out);
+    assert_eq!(changed["work_id"], work_id);
+    let current = PathBuf::from(changed["current"].as_str().unwrap());
+    assert!(current.is_file());
+    assert!(fs::read_to_string(&current)
+        .unwrap()
+        .contains("converted text"));
+    let work = json(&run_ok(&data, &["get", &work_id, "--json"]))["work"].clone();
+    let files = work["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["role"] == "pdf"));
+    assert!(files
+        .iter()
+        .any(|f| f["role"] == "md" && f["text_quality"] == "regenerated"));
+    assert!(files.iter().any(|f| f["role"] == "remote-report"));
+    assert_eq!(work["groups"][0], "Keep");
+    let count: i64 = rusqlite::Connection::open(data.join("catalog.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM works", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
 fn fake_browser_script(dir: &Path, ok: bool) -> (PathBuf, PathBuf) {
     let script = dir.join(if ok {
         "browser-ok.sh"

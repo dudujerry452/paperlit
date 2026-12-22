@@ -72,6 +72,35 @@ pub fn change(cfg: &Config, id: &str, action: Change) -> Result<Changed> {
         action == Change::Restore || work.status == "curated" || work.status == "remote-cache",
         "仅支持本地文献和已缓存文献"
     );
+    // Markdown generation requires a usable PDF.  When it is absent, pull the
+    // official PDF first; refetch_pdf also converts and applies that new
+    // Markdown version, so no second generation is needed.
+    if action == Change::Regenerate
+        && !work
+            .files
+            .iter()
+            .any(|f| f.role == "pdf" && f.path.is_file())
+    {
+        let has_pdf_rows = work.files.iter().any(|f| f.role == "pdf");
+        drop(conn);
+        let report = crate::remote::refetch_pdf(cfg, id, has_pdf_rows, true)
+            .context("没有可用的 PDF 附件，自动拉取 PDF 失败")?;
+        ensure!(
+            report.md.is_some(),
+            "PDF 已拉取，但未能生成 Markdown{}",
+            if report.warnings.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", report.warnings.join("; "))
+            }
+        );
+        return Ok(Changed {
+            work_id: id.to_owned(),
+            previous: report.previous,
+            current: report.current,
+            can_restore: report.can_restore,
+        });
+    }
     // Do not hold a write lock while parsing a PDF. Discard only our new
     // temporary directory on failure, including any sidecar figures.
     let mut pending = None;

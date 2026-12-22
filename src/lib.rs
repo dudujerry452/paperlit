@@ -4,6 +4,7 @@
 //! stats, and tests.  Semantic search, PDF conversion, remote search, and the
 //! agent skill are M3–M5.
 
+pub mod attachments;
 pub mod chunk;
 pub mod cli;
 pub mod config;

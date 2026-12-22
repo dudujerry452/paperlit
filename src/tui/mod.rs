@@ -90,11 +90,20 @@ enum Overlay {
     Remark(String, usize),
     ConfirmPdf(String),
     Setting(SettingKey, String, usize),
+    AttachPath(String, usize),
+    ReplacePath(String, String, String, usize),
+    DeleteFile {
+        work_id: String,
+        file_id: String,
+        label: String,
+        official: bool,
+    },
 }
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
     Saved(usize, Box<Row>, Vec<String>),
     Markdown(Change, versions::Changed),
+    MarkdownPull(String),
     Pdf(String, std::result::Result<remote::PdfFetchReport, String>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,6 +111,7 @@ enum JobKind {
     Search,
     Save(Save),
     Markdown(Change),
+    MarkdownPull,
     FetchPdf,
 }
 struct Job {
@@ -166,6 +176,11 @@ impl App {
         self.scroll = 0;
         if let Some(row) = self.rows.get_mut(self.selected) {
             row.load(&self.cfg)?;
+            if row.files.first().is_some_and(|slot| slot.is_missing()) {
+                if let Some(index) = row.files.iter().position(|slot| !slot.is_missing()) {
+                    self.file = index;
+                }
+            }
         }
         Ok(())
     }
@@ -318,9 +333,9 @@ impl App {
                     self.file = self
                         .current()
                         .and_then(|r| {
-                            r.files
-                                .iter()
-                                .position(|(_, path)| Some(path) == change.current.as_ref())
+                            r.files.iter().position(|slot| {
+                                slot.file.as_ref().map(|file| &file.path) == change.current.as_ref()
+                            })
                         })
                         .unwrap_or(0);
                 }
@@ -340,6 +355,16 @@ impl App {
                     ""
                 };
                 self.status = format!("{label} · {} · {open}{undo}", change.work_id);
+            }
+            Done::MarkdownPull(id) => {
+                for row in self.rows.iter_mut().filter(|r| r.id == id) {
+                    row.details.clear();
+                    row.files.clear();
+                }
+                if self.current().is_some_and(|row| row.id == id) {
+                    self.select(self.selected)?;
+                }
+                self.status = format!("已重新拉取 Markdown pull · {id}");
             }
             Done::Pdf(id, result) => {
                 for row in self.rows.iter_mut().filter(|r| r.id == id) {
@@ -388,7 +413,7 @@ impl App {
                     self.rows[i] = *row;
                     if self.selected == i {
                         self.select(i)?;
-                        if cached && !self.rows[i].files.is_empty() {
+                        if cached && self.rows[i].files.iter().any(|slot| slot.file.is_some()) {
                             self.focus = Panel::Files;
                         }
                     }
@@ -467,14 +492,32 @@ impl App {
 
     fn command(&self, key: char) -> Result<Action> {
         let row = self.current().context("请先选择一篇文献")?;
-        let file = match key {
-            'p' => row.files.iter().find(|(role, _)| role == "pdf"),
-            'm' => row.files.iter().find(|(role, _)| role != "pdf"),
+        let slot = match key {
+            'p' => row
+                .files
+                .iter()
+                .find(|slot| {
+                    slot.file
+                        .as_ref()
+                        .is_some_and(|file| file.role == "pdf" && file.path.is_file())
+                })
+                .or_else(|| {
+                    row.files
+                        .iter()
+                        .find(|slot| slot.file.as_ref().is_some_and(|file| file.role == "pdf"))
+                }),
+            'm' => row
+                .files
+                .iter()
+                .find(|slot| slot.file.as_ref().is_some_and(|file| file.role != "pdf")),
             _ => row.files.get(self.file),
         };
+        let file = slot.and_then(|slot| slot.file.as_ref());
         let args = match key {
             'o' | 'p' | 'm' => {
-                let (role, path) = file.context("没有对应附件 · 远端结果请先按 g 抓取")?;
+                let (role, path) = file
+                    .map(|file| (file.role.as_str(), file.path.as_path()))
+                    .context("没有对应附件；缺失的官方附件可按 Enter 重建")?;
                 ensure!(path.is_file(), "附件不存在: {}", path.display());
                 if role == "pdf" {
                     &self.commands.pdf
@@ -492,7 +535,7 @@ impl App {
                     .args
             }
         };
-        let cmd = commands::prepare(args, file.map(|(_, p)| p.as_path()), &row.id, &row.title)?;
+        let cmd = commands::prepare(args, file.map(|f| f.path.as_path()), &row.id, &row.title)?;
         let desktop = matches!(key, 'o' | 'p' | 'm') && commands::desktop_opener(&cmd);
         Ok(if desktop {
             Action::Launch(cmd)
@@ -536,6 +579,82 @@ impl App {
             }
         });
         Ok(())
+    }
+
+    fn reload_current(&mut self, file_index: Option<usize>) -> Result<()> {
+        if let Some(row) = self.rows.get_mut(self.selected) {
+            row.details.clear();
+            row.files.clear();
+        }
+        self.select(self.selected)?;
+        if let Some(index) = file_index {
+            let n = self.current().map_or(0, |row| row.files.len());
+            self.file = index.min(n.saturating_sub(1));
+        }
+        Ok(())
+    }
+
+    fn attachment_dialog(&mut self, key: char) -> Result<()> {
+        ensure!(self.job.is_none(), "任务进行中");
+        if key == 'n' {
+            self.overlay = Some(Overlay::AttachPath(String::new(), 0));
+            return Ok(());
+        }
+        let row = self.current().context("请先选择一篇文献")?;
+        let slot = row.files.get(self.file).cloned().context("请先选择附件")?;
+        let file = slot
+            .file
+            .as_ref()
+            .context("官方附件已缺失，可按 Enter 重建")?;
+        let name = file
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if key == 'e' {
+            ensure!(
+                slot.kind == crate::attachments::AttachmentKind::User,
+                "{} 是官方附件，不能修改；只能删除后重建",
+                slot.kind.label()
+            );
+            self.overlay = Some(Overlay::ReplacePath(
+                file.file_id.clone(),
+                name,
+                String::new(),
+                0,
+            ));
+        } else if key == 'd' {
+            self.overlay = Some(Overlay::DeleteFile {
+                work_id: row.id.clone(),
+                file_id: file.file_id.clone(),
+                label: format!("{} · {}", slot.kind.label(), name),
+                official: slot.kind.is_official(),
+            });
+        }
+        Ok(())
+    }
+
+    fn rebuild_attachment(&mut self, kind: crate::attachments::AttachmentKind) -> Result<()> {
+        use crate::attachments::AttachmentKind;
+        match kind {
+            AttachmentKind::PdfPull => {
+                ensure!(self.job.is_none(), "任务进行中");
+                let id = self.current().context("请先选择一篇文献")?.id.clone();
+                self.start_fetch_pdf(id, false)
+            }
+            AttachmentKind::MdPull => {
+                ensure!(self.job.is_none(), "任务进行中");
+                let id = self.current().context("请先选择一篇文献")?.id.clone();
+                let cfg = self.cfg.clone();
+                self.start(JobKind::MarkdownPull, move |_| {
+                    let work = remote::refetch_markdown_pull(&cfg, &id)?;
+                    Ok(Done::MarkdownPull(work.work_id))
+                })
+            }
+            AttachmentKind::MdGenerated => self.markdown(Change::Regenerate),
+            AttachmentKind::User => anyhow::bail!("用户附件缺失，请按 n 重新添加"),
+        }
     }
 
     fn show_group(&mut self, id: Option<&str>) -> Result<()> {
@@ -708,6 +827,136 @@ impl App {
                 }
                 Overlay::Setting(setting_key, draft, cursor)
             }
+            Overlay::AttachPath(mut draft, mut cursor) => {
+                match key {
+                    Key::Char(c) if !c.is_control() => {
+                        draft.insert(cursor, c);
+                        cursor += c.len_utf8();
+                    }
+                    Key::Left | Key::Backspace if cursor > 0 => {
+                        cursor = draft.floor_char_boundary(cursor - 1);
+                        if key == Key::Backspace {
+                            draft.remove(cursor);
+                        }
+                    }
+                    Key::Right if cursor < draft.len() => {
+                        cursor = draft.ceil_char_boundary(cursor + 1);
+                    }
+                    Key::Home => cursor = 0,
+                    Key::End => cursor = draft.len(),
+                    Key::Delete => {
+                        draft.clear();
+                        cursor = 0;
+                    }
+                    Key::Enter => {
+                        let id = match self.current() {
+                            Some(row) => row.id.clone(),
+                            None => {
+                                self.status = "错误 · 请先选择一篇文献".into();
+                                return Ok(());
+                            }
+                        };
+                        let index = self.file;
+                        match crate::attachments::add_user(&self.cfg, &id, &draft) {
+                            Ok((_, saved)) => {
+                                self.reload_current(Some(index))?;
+                                if let Some(i) = self.current().and_then(|row| {
+                                    row.files.iter().position(|slot| {
+                                        slot.file
+                                            .as_ref()
+                                            .is_some_and(|file| file.file_id == saved.file_id)
+                                    })
+                                }) {
+                                    self.file = i;
+                                }
+                                let name =
+                                    saved.path.file_name().unwrap_or_default().to_string_lossy();
+                                self.status = format!("已添加用户附件 · {name}");
+                                return Ok(());
+                            }
+                            Err(err) => self.status = format!("错误 · {err:#}"),
+                        }
+                    }
+                    _ => {}
+                }
+                Overlay::AttachPath(draft, cursor)
+            }
+            Overlay::ReplacePath(file_id, label, mut draft, mut cursor) => {
+                match key {
+                    Key::Char(c) if !c.is_control() => {
+                        draft.insert(cursor, c);
+                        cursor += c.len_utf8();
+                    }
+                    Key::Left | Key::Backspace if cursor > 0 => {
+                        cursor = draft.floor_char_boundary(cursor - 1);
+                        if key == Key::Backspace {
+                            draft.remove(cursor);
+                        }
+                    }
+                    Key::Right if cursor < draft.len() => {
+                        cursor = draft.ceil_char_boundary(cursor + 1);
+                    }
+                    Key::Home => cursor = 0,
+                    Key::End => cursor = draft.len(),
+                    Key::Delete => {
+                        draft.clear();
+                        cursor = 0;
+                    }
+                    Key::Enter => {
+                        let id = match self.current() {
+                            Some(row) => row.id.clone(),
+                            None => {
+                                self.status = "错误 · 请先选择一篇文献".into();
+                                return Ok(());
+                            }
+                        };
+                        let index = self.file;
+                        match crate::attachments::replace_user(&self.cfg, &id, &file_id, &draft) {
+                            Ok((_, saved)) => {
+                                self.reload_current(Some(index))?;
+                                if let Some(i) = self.current().and_then(|row| {
+                                    row.files.iter().position(|slot| {
+                                        slot.file
+                                            .as_ref()
+                                            .is_some_and(|file| file.file_id == saved.file_id)
+                                    })
+                                }) {
+                                    self.file = i;
+                                }
+                                let name =
+                                    saved.path.file_name().unwrap_or_default().to_string_lossy();
+                                self.status = format!("已替换用户附件 · {name}");
+                                return Ok(());
+                            }
+                            Err(err) => self.status = format!("错误 · {err:#}"),
+                        }
+                    }
+                    _ => {}
+                }
+                Overlay::ReplacePath(file_id, label, draft, cursor)
+            }
+            Overlay::DeleteFile {
+                work_id,
+                file_id,
+                label,
+                official,
+            } => {
+                if key == Key::Char('y') {
+                    let index = self.file;
+                    match crate::attachments::delete(&self.cfg, &work_id, &file_id) {
+                        Ok(_) => {
+                            self.reload_current(Some(index))?;
+                            self.status = if official {
+                                format!("已删除附件 · {label} · 文件保留 · 可按 Enter 重建")
+                            } else {
+                                format!("已删除附件 · {label} · 文件保留")
+                            };
+                        }
+                        Err(err) => self.status = format!("错误 · {err:#}"),
+                    }
+                }
+                return Ok(());
+            }
             Overlay::ConfirmPdf(id) => {
                 if key == Key::Char('y') {
                     return self.start_fetch_pdf(id, true);
@@ -817,7 +1066,18 @@ impl App {
                     self.focus = Panel::Papers;
                 }
                 Panel::Papers | Panel::Details => self.focus = Panel::Files,
-                Panel::Files => return self.command('o'),
+                Panel::Files => {
+                    let missing = self
+                        .current()
+                        .and_then(|row| row.files.get(self.file))
+                        .filter(|slot| slot.is_missing())
+                        .map(|slot| slot.kind);
+                    if let Some(kind) = missing {
+                        self.rebuild_attachment(kind)?;
+                    } else {
+                        return self.command('o');
+                    }
+                }
             },
             Key::Char(c @ ('/' | 'f' | 's' | 'r')) => {
                 ensure!(self.job.is_none(), "任务进行中");
@@ -830,6 +1090,9 @@ impl App {
             }
             Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Library => {
                 self.group_dialog(c)?
+            }
+            Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Files => {
+                self.attachment_dialog(c)?
             }
             Key::Char('a') => {
                 ensure!(self.job.is_none(), "任务进行中");
@@ -863,7 +1126,7 @@ impl App {
                     "请先按 g 缓存或按 i 入库，再拉取 PDF"
                 );
                 let id = row.id.clone();
-                if row.files.iter().any(|(role, _)| role == "pdf") {
+                if row.has_pdf() {
                     self.overlay = Some(Overlay::ConfirmPdf(id));
                 } else {
                     self.start_fetch_pdf(id, false)?;

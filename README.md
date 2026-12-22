@@ -99,14 +99,27 @@ cargo fmt --check
 | `b` | 编辑当前文献的短备注，保存在本地，显示在详情顶部 |
 | `o`、`p`、`m` | 打开选中附件、首个 PDF、当前 Markdown（全文优先，报告或笔记后备） |
 | `P` | 为选中的本地文献或缓存重新拉取 PDF；已有 PDF 时确认后另存新版，保留旧版 |
-| `M`、`U` | 根据 PDF 重新生成 MD 并切换、恢复到上个版本；保留磁盘原件 |
-| `1` 后按 `n`、`e`、`d` | 左栏新建、编辑或删除分组。其他面板的 `e` 仍可配置为编辑附件 |
+| `M`、`U` | 根据 PDF 重新生成 MD 并切换（没有 PDF 时先自动拉取 PDF）、恢复到上个版本；保留磁盘原件 |
+| `1` 后按 `n`、`e`、`d` | 左栏新建、编辑或删除分组 |
+| `4` 后按 `n`、`e`、`d`、`Enter` | 附件面板：添加用户附件、替换用户附件、删除确认、打开或重建缺失的官方附件 |
 | `a` | 选择已有分组，Enter 加入或移出当前文献 |
 | `?`、`Esc`、`R`、`q` | 帮助、关闭弹窗或返回、刷新文献库、退出 |
 
 启动时显示“本地文献库”，范围和 `f` 相同。“# 未分组”只显示没有加入任何组的本地文献，不是一个实际分组。按 `a` 加入任一组后自动移出，离开最后一个组后自动回来。
 
 在左栏按 `n` 或选中自定义组按 `e`，填写组名和说明（均必填），`Tab` 切换，`Del` 清空当前项，`Enter` 保存，`Esc` 取消。改名不改变成员。按 `d` 后核对组名和成员数，只有按 `y` 才删除。删除后跳到“# 未分组”：仅属于该组的本地文献会出现在这里，仍属其他组的保留原分组。文献、附件、星标不删除，缓存不会自动入库。
+
+### 附件与官方字段
+
+附件面板固定显示三个 paperlit 官方字段和用户附件：
+
+- **PDF pull**：从远端拉取的 PDF（`remote/` 下）。
+- **Markdown pull**：从远端拉取的 Markdown 报告（`remote-report`）。
+- **Markdown generation**：由 PDF 生成的 Markdown（`text/` 下或 `text_quality=regenerated`）。
+
+官方字段删除后只解除 catalog 关联，磁盘文件保留，并显示为“缺失”占位；选中缺失槽位按 `Enter` 可重建：PDF pull 走拉取 PDF，Markdown pull 用 `fetch-md` 重新获取远端报告，Markdown generation 需要 PDF，若当前没有可用 PDF 会自动先拉取 PDF，再生成并切换。重建保持原文献 ID、来源、分组、星标和备注，不新建文献。
+
+其余附件是用户导入：在附件面板按 `n` 输入本机已有文件路径添加，按 `e` 把选中的用户附件替换为另一个本机路径，按 `d` 后按 `y` 删除；只登记或解除关联，不复制、不改写、不删除磁盘原文件。用户附件删除后不会自动重建。官方字段只能删除后重建，不能替换。`4 附件` 面板里的 `n/e/d` 是局部键，优先于自定义命令；离开附件面板后自定义快捷键保持原语义。
 
 按 `P` 拉取 PDF 时先尝试普通 HTTP；遇到 Cloudflare 人机验证或登录墙会使用**真实 Chrome**（Patchright 驱动 + 设置页配置的 Chrome 路径）弹出可见窗口等待手动完成，完成后自动继续。使用前会检查 Chrome 路径是否存在且可执行；未设置或无效时拉取失败，并在状态栏提示按 `5` 打开设置页配置。无图形桌面会明确报错。缺少 PDF 时详情显示失败类别（无开放 PDF、需要人机验证、需要登录、未配置 Chrome 路径、网络失败等），可用 `paperlit fetch-pdf <work_id>` 重试。
 
@@ -130,7 +143,7 @@ label = "编辑选中附件"
 args = ["vim", "{path}"]
 ```
 
-`{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。用 `xdg-open` 或 `open` 打开附件时，启动器在独立会话中静默运行，不切出界面，退出 paperlit 也不会关闭阅读器。界面只确认启动器启动，不等待阅读器返回。其他打开命令和自定义快捷键仍让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。
+`{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。用 `xdg-open` 或 `open` 打开附件时，启动器在独立会话中静默运行，不切出界面，退出 paperlit 也不会关闭阅读器。界面只确认启动器启动，不等待阅读器返回。其他打开命令和自定义快捷键仍让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。附件面板的 `n/e/d` 已固定为局部附件操作，示例里的自定义 `e` 只在其他面板生效。
 
 ### 设置页与分层配置
 
@@ -153,7 +166,7 @@ args = ["vim", "{path}"]
 - 优先级：环境变量 > 用户文件 > 系统默认 > 内置默认
 - 支持环境变量覆盖：`PAPERLIT_CHROME_PATH`、`PAPERLIT_BROWSER_TIMEOUT`、`PAPERLIT_GRAB_DIR`、`PAPERLIT_NO_BROWSER=1`、`PAPERLIT_REMOTE_SOURCE`
 
-TUI 保存时只替换用户文件里对应的顶层值，保留注释、外部命令和 `[[custom]]` 块；用户文件是符号链接时会拒绝覆盖并提示把默认值放到 Nix 系统层。设置项里的 `chrome_path` 不自动探测系统 Chrome，需用户明确填写；真实 Chrome 需要 Python 环境含 **Patchright**，CNKI 仍使用内置 Chromium。
+TUI 保存时只替换用户文件里对应的顶层值，保留注释、外部命令和 `[[custom]]` 块；用户文件是符号链接时会拒绝覆盖并提示把默认值放到 Nix 系统层。设置项里的 `chrome_path` 不自动探测系统 Chrome，需用户明确填写；真实 Chrome 需要 Python 环境含固定版本 **Patchright**（开发和 Nix 打包环境已从固定哈希 wheel 安装，无需手动 `pip`），CNKI 仍使用内置 Chromium。
 
 ## 命令
 
@@ -172,6 +185,10 @@ paperlit remote --default <来源或逗号列表>
 paperlit grab <remote-id> [--dest DIR] [--json]
 paperlit promote <remote-id> [--curate] [--json]
 paperlit curate <work_id> [--json]
+paperlit fetch-pdf <work_id> [--force] [--no-browser] [--json]
+paperlit fetch-md <work_id> [--json]
+paperlit regen-md <work_id> [--json]
+paperlit restore-md <work_id> [--json]
 
 paperlit group add <name> --description <text> [--json]
 paperlit group list [--json]
@@ -221,7 +238,7 @@ Linux x86-64 开发环境首次运行 `python3 scripts/setup-pdf.py` 获取校�
 
 ### 手动切换版本
 
-`bin/paperlit regen-md <work_id>`：只用本地或缓存文献的已有 PDF。生成成功即切换，`read --path` 只给当前新版，`get --md` 可查原始附件。转换失败、正文太少、存在多份不同 PDF 时不切换。
+`bin/paperlit regen-md <work_id>`：用本地或缓存文献的已有 PDF 生成。当前没有可用 PDF 时会先自动拉取 PDF，再生成并切换；`read --path` 只给当前新版，`get --md` 可查原始附件。转换失败、正文太少、存在多份不同 PDF 时不切换。
 
 `bin/paperlit restore-md <work_id>`：回退一次，连续执行可回到原始状态（可能只有摘要报告或没有 MD）。旧文件不删除；若上版文件缺失，保留当前版本。两条命令都支持 `--json`，返回 `previous`、`current` 和 `can_restore`。
 
@@ -230,6 +247,10 @@ Linux x86-64 开发环境首次运行 `python3 scripts/setup-pdf.py` 获取校�
 `bin/paperlit fetch-pdf <work_id> [--force] [--no-browser] [--json]`：为已有文献拉取缺失的 PDF 并转换 Markdown，不新建工作或改变来源、状态、分组、星标和备注。默认只处理缺少 PDF 的文献；已有 PDF 必须加 `--force`，TUI 中按 `P` 后按 `y` 确认，新 PDF 另存，旧 PDF、Markdown 版本和报告保留。下载内容与已有 PDF 相同时不新增版本。
 
 下载先走普通 HTTP；失败且允许图形浏览器时，先检查设置页配置的 `chrome_path` 是否存在且可执行，再调用共享真实 Chrome 适配器（Patchright 驱动）弹出可见窗口，让人工完成 Cloudflare 验证或登录。未设置或无效路径会直接失败（`chrome-unconfigured` / `chrome-missing`）并提示按 `5` 打开设置页；不会静默退回内置 Chromium。真实 Chrome 使用限定来源/域名的独立持久化 profile 放在 `$XDG_CACHE_HOME/paperlit/browser/`，不保存密码；CNKI 继续用内置 Chromium 与限定域 JSON 会话。无图形环境（例如未配置 WSLg 的 WSL）会明确报错，不回退成静默失败的假成功。`--no-browser`、`PAPERLIT_NO_BROWSER=1` 或设置 `allow_browser = false` 只走普通 HTTP。失败原因写入 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示对应类别；成功后清除。
+
+### 重建 Markdown pull
+
+`bin/paperlit fetch-md <work_id> [--json]`：重新从远端拉取该文献的官方 Markdown pull（远端报告），不新建文献，不拉取 PDF，不改动 PDF、Markdown generation 版本、分组、星标和备注。TUI 中删除该官方附件后，选中“Markdown pull 缺失”占位按 `Enter` 等价。
 
 版本保存在 `$PAPERLIT_DATA/text/versions/revision-*/`。切换使该文献原 MD 的语义索引失效；不自动重建，需要时手动运行 `paperlit reindex --semantic`。来源、分组、星标、PDF、笔记、摘要报告不变。
 

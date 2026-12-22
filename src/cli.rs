@@ -180,6 +180,12 @@ pub enum Command {
         #[arg(long)]
         no_browser: bool,
     },
+    /// 重新拉取官方 Markdown pull 附件（远端报告，不新建文献）。
+    FetchMd {
+        work_id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Fetch a remote paper's PDF + Markdown into a plain directory (no catalog write).
     Grab {
         /// Remote id: source:id, DOI, arXiv id, OpenAlex W…, or PMID.
@@ -368,6 +374,20 @@ pub fn run(cli: Cli) -> Result<()> {
                 return Err(err);
             }
         },
+        Command::FetchMd { work_id, json } => {
+            let work = remote::refetch_markdown_pull(&cfg, &work_id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&work)?);
+            } else {
+                let path = work
+                    .files
+                    .iter()
+                    .find(|f| f.role == "remote-report")
+                    .map(|f| f.path.display().to_string())
+                    .unwrap_or_else(|| "(none)".into());
+                println!("Markdown pull 已重新拉取 · {} · {}", work.work_id, path);
+            }
+        }
         Command::Init { json } => {
             let path = ingest::init(&cfg)?;
             if json {
