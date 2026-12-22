@@ -26,10 +26,21 @@ fn run_env(data: &Path, args: &[&str], extra: &[(&str, String)]) -> Output {
     cmd.args(args)
         .env("PAPERLIT_DATA", data)
         .env("XDG_CONFIG_HOME", data.with_extension("config"))
+        .env(
+            "PAPERLIT_SYSTEM_CONFIG",
+            data.with_extension("system-config.toml"),
+        )
         .env_remove("PAPERLIT_ROOT")
         .env_remove("PAPERLIT_MODEL_DIR")
         .env_remove("PAPERLIT_PDF2MD")
         .env_remove("PAPERLIT_CURL")
+        .env_remove("PAPERLIT_CHROME_PATH")
+        .env_remove("PAPERLIT_REMOTE_SOURCE")
+        .env_remove("PAPERLIT_BROWSER_TIMEOUT")
+        .env_remove("PAPERLIT_GRAB_DIR")
+        .env_remove("PAPERLIT_NO_BROWSER")
+        .env_remove("PAPERLIT_BROWSER_PYTHON")
+        .env_remove("PAPERLIT_BROWSER_SCRIPT")
         .env_remove("ALPHAXIV_API_URL")
         .env_remove("ALPHAXIV_WEB_URL");
     for (key, value) in extra {
@@ -1364,11 +1375,73 @@ fn fetch_pdf_refetches_existing_work_with_browser_and_force() {
     );
     let report_before = fs::read(&report_path).unwrap();
 
+    // Real Chrome is required for the generic PDF browser: missing or invalid
+    // paths fail before the helper is started and record the reason.
+    let mut missing_chrome = server.env();
+    missing_chrome.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    missing_chrome.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
+    missing_chrome.push((
+        "PAPERLIT_BROWSER_SCRIPT",
+        browser_fail.to_string_lossy().into_owned(),
+    ));
+    let out = run_env(&data, &["fetch-pdf", &work_id, "--json"], &missing_chrome);
+    assert_eq!(out.status.code(), Some(5));
+    let failed = json(&out);
+    assert_eq!(failed["code"], "chrome-unconfigured");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("按 5 打开设置页"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!browser_fail_log.exists());
+
+    let mut invalid_chrome = missing_chrome.clone();
+    invalid_chrome.push(("PAPERLIT_CHROME_PATH", "/definitely/missing/chrome".into()));
+    let out = run_env(&data, &["fetch-pdf", &work_id, "--json"], &invalid_chrome);
+    assert_eq!(out.status.code(), Some(5));
+    let failed = json(&out);
+    assert_eq!(failed["code"], "chrome-missing");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("按 5 打开设置页"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!browser_fail_log.exists());
+
+    // The Nix-managed system layer is used when the user layer is absent.
+    let system_config = tmp.path().join("system-config.toml");
+    fs::write(
+        &system_config,
+        "chrome_path = \"/bin/sh\"\nbrowser_timeout = 77\n",
+    )
+    .unwrap();
+    let mut system_only = server.env();
+    system_only.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
+    system_only.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
+    system_only.push((
+        "PAPERLIT_BROWSER_SCRIPT",
+        browser_fail.to_string_lossy().into_owned(),
+    ));
+    system_only.push((
+        "PAPERLIT_SYSTEM_CONFIG",
+        system_config.display().to_string(),
+    ));
+    let out = run_env(&data, &["fetch-pdf", &work_id, "--json"], &system_only);
+    assert_eq!(out.status.code(), Some(5));
+    assert_eq!(json(&out)["code"], "challenge");
+    let system_log = fs::read_to_string(&browser_fail_log).unwrap();
+    assert!(
+        system_log.contains("\"chrome_path\":\"/bin/sh\"") && system_log.contains("\"timeout\":77"),
+        "{system_log}"
+    );
+    fs::remove_file(&browser_fail_log).unwrap();
+
     // A failing interactive verification persists its reason and does not
     // create a second work or alter attachments.
     let mut fail = server.env();
     fail.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
     fail.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
+    fail.push(("PAPERLIT_CHROME_PATH", "/bin/sh".into()));
     fail.push((
         "PAPERLIT_BROWSER_SCRIPT",
         browser_fail.to_string_lossy().into_owned(),
@@ -1412,6 +1485,24 @@ fn fetch_pdf_refetches_existing_work_with_browser_and_force() {
     // Successful fallback attaches a new PDF and Markdown to the same work,
     // clears the failure, and preserves report, group, and remark metadata.
     let helper = fake_pdf_helper(tmp.path());
+    let fake_chrome = tmp.path().join("fake-chrome");
+    fs::write(&fake_chrome, "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&fake_chrome);
+    let layered_config = tmp.path().join("layered-config");
+    fs::create_dir_all(layered_config.join("paperlit")).unwrap();
+    fs::write(
+        &system_config,
+        "chrome_path = \"/definitely/missing/system-chrome\"\nbrowser_timeout = 99\n",
+    )
+    .unwrap();
+    fs::write(
+        layered_config.join("paperlit/config.toml"),
+        format!(
+            "chrome_path = {:?}\nbrowser_timeout = 42\n",
+            fake_chrome.to_string_lossy()
+        ),
+    )
+    .unwrap();
     let mut ok = server.env();
     ok.push(("PAPERLIT_CURL", curl_fail.to_string_lossy().into_owned()));
     ok.push(("PAPERLIT_BROWSER_PYTHON", "/bin/sh".into()));
@@ -1420,6 +1511,11 @@ fn fetch_pdf_refetches_existing_work_with_browser_and_force() {
         browser_ok.to_string_lossy().into_owned(),
     ));
     ok.push(("PAPERLIT_PDF2MD", helper.to_string_lossy().into_owned()));
+    ok.push(("XDG_CONFIG_HOME", layered_config.display().to_string()));
+    ok.push((
+        "PAPERLIT_SYSTEM_CONFIG",
+        system_config.display().to_string(),
+    ));
     let fetched = run_env(&data, &["fetch-pdf", &work_id, "--json"], &ok);
     assert!(
         fetched.status.success(),
@@ -1432,13 +1528,13 @@ fn fetch_pdf_refetches_existing_work_with_browser_and_force() {
     assert!(pdf.ends_with(".pdf") && Path::new(pdf).is_file());
     let current = report["current"].as_str().unwrap();
     assert!(current.ends_with(".md") && Path::new(current).is_file());
-    assert_eq!(
-        fs::read_to_string(&browser_ok_log)
-            .unwrap()
-            .matches("example.org/fixture.pdf")
-            .count(),
-        1
+    let browser_log = fs::read_to_string(&browser_ok_log).unwrap();
+    assert_eq!(browser_log.matches("example.org/fixture.pdf").count(), 1);
+    assert!(
+        browser_log.contains(&format!("\"chrome_path\":\"{}\"", fake_chrome.display())),
+        "{browser_log}"
     );
+    assert!(browser_log.contains("\"timeout\":42"), "{browser_log}");
     let got = json(&run_ok(&data, &["get", &work_id, "--json"]));
     assert_eq!(got["work"]["status"], "curated");
     assert_eq!(got["work"]["origin"], "remote:openalex:W123");

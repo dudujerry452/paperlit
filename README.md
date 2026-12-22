@@ -64,6 +64,9 @@ cargo fmt --check
 | 默认语料根 | `$PAPERLIT_ROOT`，否则数据目录下的 `library/`（默认 `~/.local/share/paperlit/library/`） |
 | 模型 | `~/shared/paperlit/models/multilingual-e5-base/2026-11-25/` |
 | 模型覆盖 | `PAPERLIT_MODEL_DIR` 或 `--model-dir` |
+| 用户设置/外部命令 | `$XDG_CONFIG_HOME/paperlit/config.toml`，默认 `~/.config/paperlit/config.toml` |
+| Nix 系统默认设置 | `/etc/paperlit/config.toml`（只读，可用 `PAPERLIT_SYSTEM_CONFIG` 覆盖路径） |
+| 浏览器会话/真实 Chrome profile | `$XDG_CACHE_HOME/paperlit/browser/` 或 `PAPERLIT_BROWSER_CACHE` |
 
 模型目录包含 `model.onnx`（fp16，530 MB，768 维）、`tokenizer.json`、`model.json`、
 `LICENSE`。`model-info` 会校验两个大文件的 SHA-256。
@@ -86,6 +89,7 @@ cargo fmt --check
 | 按键 | 操作 |
 |---|---|
 | `1`–`4`、`Tab`、`h/l` | 切换文献库与分组、文献、详情、附件；窄屏自动折叠 |
+| `5` | 打开独立全屏设置页；设置页 `Esc` 或 `1`–`4` 返回主屏，保留选择 |
 | `j/k`、方向键、PgUp/PgDn | 移动或滚动；Enter 选库、查看附件、打开 |
 | `f` 或 `/`、`s` | 本地精确、语义搜索（仅 `curated`，与星标无关） |
 | `r` | 远端查询或输入 `source:id`；输入框内 Tab 循环切换策略 |
@@ -104,7 +108,7 @@ cargo fmt --check
 
 在左栏按 `n` 或选中自定义组按 `e`，填写组名和说明（均必填），`Tab` 切换，`Del` 清空当前项，`Enter` 保存，`Esc` 取消。改名不改变成员。按 `d` 后核对组名和成员数，只有按 `y` 才删除。删除后跳到“# 未分组”：仅属于该组的本地文献会出现在这里，仍属其他组的保留原分组。文献、附件、星标不删除，缓存不会自动入库。
 
-按 `P` 拉取 PDF 时先尝试普通 HTTP；遇到 Cloudflare 人机验证或登录墙会弹出可见 Chromium 窗口等待手动完成，完成后自动继续。无图形桌面会明确报错。缺少 PDF 时详情显示失败类别（无开放 PDF、需要人机验证、需要登录、网络失败等），可用 `paperlit fetch-pdf <work_id>` 重试。
+按 `P` 拉取 PDF 时先尝试普通 HTTP；遇到 Cloudflare 人机验证或登录墙会使用**真实 Chrome**（Patchright 驱动 + 设置页配置的 Chrome 路径）弹出可见窗口等待手动完成，完成后自动继续。使用前会检查 Chrome 路径是否存在且可执行；未设置或无效时拉取失败，并在状态栏提示按 `5` 打开设置页配置。无图形桌面会明确报错。缺少 PDF 时详情显示失败类别（无开放 PDF、需要人机验证、需要登录、未配置 Chrome 路径、网络失败等），可用 `paperlit fetch-pdf <work_id>` 重试。
 
 每篇文献可写一条短备注，例如“复核第 3 页公式”。选中文献按 `b`，用左右键移动光标，`Enter` 保存，`Esc` 取消；`Del` 清空后再按 `Enter` 即可删除。远端结果要先缓存或入库。备注跟随文献编号，换分组、缓存转入本地库、重新生成或恢复正文后都保留。备注不是 Markdown 笔记，不写入附件，不参与检索。
 
@@ -127,6 +131,29 @@ args = ["vim", "{path}"]
 ```
 
 `{path}`、`{id}`（本地 work_id 或远端 source:id）、`{title}` 各占一个参数，原样传入，不经过 shell。用 `xdg-open` 或 `open` 打开附件时，启动器在独立会话中静默运行，不切出界面，退出 paperlit 也不会关闭阅读器。界面只确认启动器启动，不等待阅读器返回。其他打开命令和自定义快捷键仍让出终端，结束后返回界面。修改配置后重启 TUI。要使用管道请自行编写脚本。
+
+### 设置页与分层配置
+
+按 `5` 进入独立全屏设置页（与 1–4 主屏分开）。可编辑项：
+
+| 设置项 | TOML 键 | 默认值 | 说明 |
+|---|---|---|---|
+| Chrome 路径 | `chrome_path` | 未设置 | 需要真实 Chrome 的 PDF 拉取使用的可执行文件；未设置或无效时拉取失败并提示回到设置页 |
+| 浏览器验证超时 | `browser_timeout` | `600` | 等待人工验证的秒数；0 表示不等待，范围 0–86400 |
+| 默认远端来源 | `remote_source` | `keyword` | 按 `r` 远端检索的初始来源 |
+| 抓取目录 | `grab_dir` | `/tmp/paperlit-grab` | `grab` 的默认输出根目录 |
+| 弹出浏览器验证 | `allow_browser` | `true` | 关闭后有验证墙的 PDF 直接失败，不弹真实 Chrome |
+
+设置页同时显示各项来源（内置默认 / Nix 默认 / 用户 / 环境变量）、Chrome 路径是否可用，以及只读的数据目录、数据库、模型目录、浏览器会话缓存和两个配置文件路径。`Enter` 编辑或切换布尔项，`j/k` 选择，`R` 重新读取，`Esc` 或 `1`–`4` 返回主屏。
+
+设置只保存在 TOML 中，不放进 `catalog.db`，方便 Nix 管理：
+
+- 系统默认：`/etc/paperlit/config.toml`（Nix 管理，只读）
+- 用户设置：`$XDG_CONFIG_HOME/paperlit/config.toml`（默认 `~/.config/paperlit/config.toml`，TUI 只写这里）
+- 优先级：环境变量 > 用户文件 > 系统默认 > 内置默认
+- 支持环境变量覆盖：`PAPERLIT_CHROME_PATH`、`PAPERLIT_BROWSER_TIMEOUT`、`PAPERLIT_GRAB_DIR`、`PAPERLIT_NO_BROWSER=1`、`PAPERLIT_REMOTE_SOURCE`
+
+TUI 保存时只替换用户文件里对应的顶层值，保留注释、外部命令和 `[[custom]]` 块；用户文件是符号链接时会拒绝覆盖并提示把默认值放到 Nix 系统层。设置项里的 `chrome_path` 不自动探测系统 Chrome，需用户明确填写；真实 Chrome 需要 Python 环境含 **Patchright**，CNKI 仍使用内置 Chromium。
 
 ## 命令
 
@@ -202,7 +229,7 @@ Linux x86-64 开发环境首次运行 `python3 scripts/setup-pdf.py` 获取校�
 
 `bin/paperlit fetch-pdf <work_id> [--force] [--no-browser] [--json]`：为已有文献拉取缺失的 PDF 并转换 Markdown，不新建工作或改变来源、状态、分组、星标和备注。默认只处理缺少 PDF 的文献；已有 PDF 必须加 `--force`，TUI 中按 `P` 后按 `y` 确认，新 PDF 另存，旧 PDF、Markdown 版本和报告保留。下载内容与已有 PDF 相同时不新增版本。
 
-下载先走普通 HTTP；失败时若允许图形浏览器则调用共享 Playwright 辅助脚本，弹出可见 Chromium 让人工完成 Cloudflare 验证或登录。脚本只保存必要的会话 cookie/状态到 `$XDG_CACHE_HOME/paperlit/browser/`（不保存密码），成功后会自动取回 PDF 并转换。无图形环境（例如未配置 WSLg 的 WSL）会明确报错，不回退成静默失败的假成功。`--no-browser` 或 `PAPERLIT_NO_BROWSER=1` 只走普通 HTTP。失败原因写入 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示对应类别；成功后清除。
+下载先走普通 HTTP；失败且允许图形浏览器时，先检查设置页配置的 `chrome_path` 是否存在且可执行，再调用共享真实 Chrome 适配器（Patchright 驱动）弹出可见窗口，让人工完成 Cloudflare 验证或登录。未设置或无效路径会直接失败（`chrome-unconfigured` / `chrome-missing`）并提示按 `5` 打开设置页；不会静默退回内置 Chromium。真实 Chrome 使用限定来源/域名的独立持久化 profile 放在 `$XDG_CACHE_HOME/paperlit/browser/`，不保存密码；CNKI 继续用内置 Chromium 与限定域 JSON 会话。无图形环境（例如未配置 WSLg 的 WSL）会明确报错，不回退成静默失败的假成功。`--no-browser`、`PAPERLIT_NO_BROWSER=1` 或设置 `allow_browser = false` 只走普通 HTTP。失败原因写入 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示对应类别；成功后清除。
 
 版本保存在 `$PAPERLIT_DATA/text/versions/revision-*/`。切换使该文献原 MD 的语义索引失效；不自动重建，需要时手动运行 `paperlit reindex --semantic`。来源、分组、星标、PDF、笔记、摘要报告不变。
 
@@ -266,7 +293,7 @@ cd ~/paperlit && nix develop --command ~/paperlit/bin/paperlit search "one-point
   - 尝试下载 PDF：arXiv 走 `arxiv.org/pdf`，alphaXiv 独有条目走其 `.pdf` 地址，OpenAlex/DOI 走
     OpenAlex OA 链接，PLOS ONE 走 printable 端点；保存到
     `$PAPERLIT_DATA/remote/<source>/<id>.pdf`。普通 HTTP 被 Cloudflare 人机或登录拦截时，
-    共享的 Playwright 可见浏览器适配器可人工验证后继续；可用 `PAPERLIT_NO_BROWSER=1` 关闭。
+    共享的真实 Chrome 可见适配器可人工验证后继续（需在设置页配置 Chrome 路径；可用 `PAPERLIT_NO_BROWSER=1` 或设置页关闭）。
   - 如果远端英文文本只有题录 + 摘要，则用已下载 PDF 走上述离线转换流程
     转 Markdown，写入 `$PAPERLIT_DATA/text/<work_id>/`；全文远端文本则保留
     `remote-report`，不重复转换
@@ -299,7 +326,7 @@ bin/paperlit remote 'graph neural networks'
 bin/paperlit remote --default keyword
 ```
 
-- `--source` 只影响本次；`--default` 只保存偏好，不做远程请求。写入 `$XDG_CONFIG_HOME/paperlit/config.toml`（默认 `~/.config/paperlit/config.toml`）的顶层 `remote_source`，不重写其他字段和注释。配置为符号链接时请在其管理端设置。旧版 TUI 可能不认识该键，请使用新版。终端界面按 `r` 从偏好起步，Tab 切换。明确的文献编号仍按编号查详情，不会广播。
+- `--source` 只影响本次；`--default` 只保存偏好，不做远程请求。写入用户层 `$XDG_CONFIG_HOME/paperlit/config.toml`（默认 `~/.config/paperlit/config.toml`）的顶层 `remote_source`，不重写其他字段和注释；Nix 默认值放 `/etc/paperlit/config.toml`。用户文件为符号链接时请在其管理端设置。旧版 TUI 可能不认识该键，请使用新版。终端界面按 `r` 从偏好起步，Tab 切换。明确的文献编号仍按编号查详情，不会广播。
 - `all` 只能单独使用，依次轮取 keyword、openalex、biorxiv、pubmed、cnki 的候选。请求并行发出；bioRxiv 检索实际通过 OpenAlex 的来源过滤。alphaXiv 的语义策略 `embedding` 要单独指定或加入逗号列表。若无需知网可选 `keyword,openalex,biorxiv,pubmed`。
 - 命令行和终端界面的远端查询（含单源、组合、`all` 和按编号查详情）按来源独立计时：知网固定 30 秒，其余固定 15 秒。重试、后续请求和人工验证共用这段时间。超时仅停止对应来源，标记 `timeout`，保留其他来源的结果。下载和临时抓取不受搜索时限影响。
 - 每源最多请求 `--limit` 条；合并后全局最多保留 `--limit` 条。优先比对来源编号、DOI、无版本号 arXiv 编号，必要时才使用规范化题名、首位作者和年份。优先来源取决于指定顺序而非网速。JSON 数组中的 `matched_sources` 保留各次命中的 strategy、source 和 id；`grab` 仍按一个 `source:id` 抓取，不会自动批量下载。
@@ -307,7 +334,7 @@ bin/paperlit remote --default keyword
 
 ### CNKI（中国知网）
 
-NixOS 双端安装包已配置 Python、Playwright 和 Chromium，可直接用 `paperlit remote --source cnki`。自行解压归档时，知网功能需要 Python 的 beautifulsoup4、requests、pdfminer.six、playwright 及匹配的 Chromium。以下是 Linux 开发仓库用法。默认的开发环境和其他来源不要求 Playwright；`#cnki` 额外提供浏览器及 Python 环境。不要把系统安装的旧版 `paperlit` 与仓库里的 `bin/paperlit` 混用。
+NixOS 双端安装包已配置 Python、Playwright 和 Chromium，可直接用 `paperlit remote --source cnki`；通用 PDF 的真实 Chrome 适配器另需 Patchright 与用户配置的 Chrome 路径。自行解压归档时，知网功能需要 Python 的 beautifulsoup4、requests、pdfminer.six、playwright 及匹配的 Chromium。以下是 Linux 开发仓库用法。默认的开发环境和其他来源不要求 Playwright；`#cnki` 额外提供浏览器及 Python 环境。不要把系统安装的旧版 `paperlit` 与仓库里的 `bin/paperlit` 混用。
 
 ```sh
 nix develop .#cnki
@@ -331,7 +358,7 @@ bin/paperlit grab 10.1145/3306346.3323031 --dest /tmp/x --json
 ```
 
 - 输入与 `promote` 相同（`source:id` / DOI / arXiv / OpenAlex `W…` / PMID）；检索词先走 `remote`。
-- 默认根目录：`$PAPERLIT_GRAB_DIR`，否则 `/tmp/paperlit-grab`。
+- 默认根目录：`$PAPERLIT_GRAB_DIR` > 设置页/用户 `grab_dir` > Nix 默认 `grab_dir` > `/tmp/paperlit-grab`。
 - 布局：`<dest>/<source>/<id>/report.md`（题录+摘要）、`paper.pdf`、`paper.md`（PDF 转换或远端全文）。
 - 复用 promote 的回退链：摘要-only 时 PDF→Markdown；PDF/转换失败只 warning。
 - **不写 catalog**：无 `work_id`、无 `events`、无 FTS 重建，不需要 `init`。

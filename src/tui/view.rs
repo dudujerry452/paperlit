@@ -1,7 +1,8 @@
 use super::{
     data::{Location, Save, FAVORITES, UNGROUPED},
-    App, JobKind, Overlay, Panel, Search, SHELVES,
+    App, JobKind, Overlay, Panel, Screen, Search, SettingKey, SETTINGS, SHELVES,
 };
+use crate::config;
 use ratatui::{
     layout::{Constraint as C, Layout, Rect},
     style::{Color, Style, Stylize},
@@ -83,6 +84,7 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "M  根据 PDF 重新生成 MD 并切换（保留原件）".into(),
                 "U  恢复到上个版本（可逐次恢复）".into(),
                 "P  重新拉取 PDF（缺失直接拉取；已有 PDF 需确认，保留旧版）".into(),
+                "5  全屏设置页（Esc 返回主屏）：Chrome 路径、验证超时、远端来源、抓取目录、浏览器验证".into(),
             ];
             for cmd in &app.commands.custom {
                 lines.push(format!("{}  {}", cmd.key, cmd.label).into());
@@ -169,6 +171,26 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 hints,
             );
         }
+        Some(Overlay::Setting(key, draft, cursor)) => {
+            let area = popup(f, 76, 5, &format!("设置 · {}", key.label()));
+            let [field, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
+            let (before, after) = draft.split_at(*cursor);
+            let shift = Span::raw(before)
+                .width()
+                .saturating_sub(field.width.saturating_sub(1) as usize);
+            let line = Line::from(vec![
+                before.into(),
+                Span::raw("▏").light_green(),
+                after.into(),
+            ]);
+            f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
+            f.render_widget(
+                Paragraph::new("Enter 保存 · Esc 取消 · Del 清空（留空可恢复默认/交给下一层）")
+                    .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                hints,
+            );
+        }
         Some(Overlay::ConfirmPdf(_)) => {
             let area = popup(f, 68, 6, "重新拉取 PDF？");
             let [text, hints] = Layout::vertical([C::Length(1), C::Min(1)]).areas(area);
@@ -222,6 +244,148 @@ fn overlay(f: &mut Frame, app: &mut App) {
     }
 }
 
+fn setting_value(app: &App, key: SettingKey) -> String {
+    match key {
+        SettingKey::ChromePath => app
+            .settings
+            .chrome_path
+            .value
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "未设置".into()),
+        SettingKey::BrowserTimeout => format!("{} 秒", app.settings.browser_timeout.value),
+        SettingKey::RemoteSource => app.settings.remote_source.value.clone(),
+        SettingKey::GrabDir => app.settings.grab_dir.value.display().to_string(),
+        SettingKey::AllowBrowser => if app.settings.allow_browser.value {
+            "允许"
+        } else {
+            "关闭"
+        }
+        .into(),
+    }
+}
+
+fn setting_origin(app: &App, key: SettingKey) -> config::Origin {
+    match key {
+        SettingKey::ChromePath => app.settings.chrome_path.origin,
+        SettingKey::BrowserTimeout => app.settings.browser_timeout.origin,
+        SettingKey::RemoteSource => app.settings.remote_source.origin,
+        SettingKey::GrabDir => app.settings.grab_dir.origin,
+        SettingKey::AllowBrowser => app.settings.allow_browser.origin,
+    }
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+fn pad_label(text: &str, width: usize) -> String {
+    let padding = width.saturating_sub(display_width(text));
+    format!("{text}{}", " ".repeat(padding))
+}
+
+fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
+    let border = panel("5 设置", app.overlay.is_none());
+    let inner = border.inner(area);
+    f.render_widget(border, area);
+    let [items_area, detail_area] =
+        Layout::vertical([C::Length(SETTINGS.len() as u16 + 1), C::Min(1)]).areas(inner);
+    let items = SETTINGS
+        .iter()
+        .map(|key| {
+            let value = setting_value(app, *key);
+            let origin = setting_origin(app, *key).label();
+            Line::from(vec![
+                Span::raw(pad_label(key.label(), 18)),
+                Span::raw(value).white(),
+                Span::raw(format!("  [{origin}]")).dark_gray(),
+            ])
+        })
+        .collect();
+    list(
+        f,
+        items_area,
+        items,
+        app.settings_selected,
+        app.overlay.is_none(),
+    );
+    let selected = SETTINGS[app.settings_selected.min(SETTINGS.len() - 1)];
+    let mut text = Vec::new();
+    match selected {
+        SettingKey::ChromePath => {
+            if let Some(path) = &app.settings.chrome_path.value {
+                match config::validate_chrome_path(path) {
+                    Ok(()) => text.push(Line::from("✓ 文件存在且可执行").green()),
+                    Err(reason) => {
+                        text.push(Line::from(format!("✗ {reason}：{}", path.display())).red())
+                    }
+                }
+            } else {
+                text.push(Line::from("未设置：需要真实 Chrome 的 PDF 拉取会失败").yellow());
+            }
+            text.push(Line::from(
+                "用于 Cloudflare 等需要真实 Chrome 的 PDF 拉取；留空可回退到系统默认。",
+            ));
+        }
+        SettingKey::BrowserTimeout => {
+            text.push(Line::from(
+                "等待人工验证的最多秒数；0 表示不等待，修改后立即用于后续拉取。",
+            ));
+        }
+        SettingKey::RemoteSource => {
+            text.push(Line::from(format!(
+                "按 r 远端检索时的初始来源；可用：{}",
+                crate::remote::CHOICES.join("、")
+            )));
+        }
+        SettingKey::GrabDir => {
+            text.push(Line::from("grab 的默认输出目录；留空恢复内置默认值。"));
+        }
+        SettingKey::AllowBrowser => {
+            text.push(Line::from(
+                "关闭后，需要 Cloudflare 或登录验证的 PDF 拉取直接失败，不弹浏览器。",
+            ));
+        }
+    }
+    if setting_origin(app, selected) == config::Origin::Env {
+        text.push(
+            Line::from("当前由环境变量覆盖；保存会写入用户配置，但暂时仍使用环境变量。").yellow(),
+        );
+    }
+    text.push(Line::from(""));
+    text.push(Line::from("只读信息").cyan().bold());
+    text.push(Line::from(format!(
+        "用户配置: {}",
+        app.settings.user_path.display()
+    )));
+    text.push(Line::from(format!(
+        "系统默认: {}",
+        app.settings.system_path.display()
+    )));
+    text.push(Line::from(format!(
+        "数据目录: {}",
+        app.cfg.data_dir.display()
+    )));
+    text.push(Line::from(format!(
+        "数据库: {}",
+        app.cfg.db_path().display()
+    )));
+    text.push(Line::from(format!(
+        "模型目录: {}",
+        app.cfg
+            .model_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "（未设置）".into())
+    )));
+    text.push(Line::from(format!(
+        "浏览器会话缓存: {}",
+        app.settings.browser_cache.display()
+    )));
+    let mut scroll = 0;
+    paragraph(f, detail_area, Text::from(text), &mut scroll);
+}
+
 pub(super) fn draw(f: &mut Frame, app: &mut App) {
     let screen = f.area();
     if screen.width < 40 || screen.height < 12 {
@@ -233,12 +397,16 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     }
     let [top, body, status, hints] =
         Layout::vertical([C::Length(1), C::Min(1), C::Length(1), C::Length(1)]).areas(screen);
-    let caption = app.results.as_deref().unwrap_or_else(|| {
-        SHELVES
-            .get(app.shelf)
-            .copied()
-            .unwrap_or_else(|| &app.groups[app.shelf - SHELVES.len()].name)
-    });
+    let caption = if app.screen == Screen::Settings {
+        "设置"
+    } else {
+        app.results.as_deref().unwrap_or_else(|| {
+            SHELVES
+                .get(app.shelf)
+                .copied()
+                .unwrap_or_else(|| &app.groups[app.shelf - SHELVES.len()].name)
+        })
+    };
     f.render_widget(
         Line::from(vec![
             " paperlit ".black().on_cyan().bold(),
@@ -246,6 +414,25 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         ]),
         top,
     );
+    if app.screen == Screen::Settings {
+        draw_settings(f, body, app);
+        f.render_widget(
+            Line::from(if app.status.is_empty() {
+                String::new()
+            } else {
+                app.status.clone()
+            })
+            .yellow(),
+            status,
+        );
+        f.render_widget(
+            Line::from(" Enter 编辑/切换 · j/k 选择 · Esc 返回 · 1–4 切换面板 · R 重新读取 · ? 帮助 · q 退出")
+                .cyan(),
+            hints,
+        );
+        overlay(f, app);
+        return;
+    }
     let wide = screen.width >= 100;
     let [left, main] =
         Layout::horizontal([C::Length(if wide { 23 } else { 0 }), C::Fill(1)]).areas(body);

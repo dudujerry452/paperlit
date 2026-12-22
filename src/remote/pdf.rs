@@ -40,11 +40,13 @@ impl PdfFailure {
         match self.code.as_str() {
             "no-pdf" => "无开放 PDF".into(),
             "challenge" => "需要人机验证".into(),
-            "challenge-loop" => "验证循环（检查代理 IP）".into(),
+            "challenge-loop" => "验证循环（检查浏览器或代理）".into(),
             "login" => "需要登录或无下载权限".into(),
             "non-pdf" => "返回内容不是 PDF".into(),
             "network" => "网络失败".into(),
             "browser-unavailable" => "浏览器不可用".into(),
+            "chrome-unconfigured" => "未配置 Chrome 路径（按 5 设置）".into(),
+            "chrome-missing" => "Chrome 路径无效（按 5 设置）".into(),
             "timeout" => "等待验证超时".into(),
             "cancelled" => "已取消拉取".into(),
             "conversion" => "Markdown 转换失败".into(),
@@ -117,8 +119,11 @@ pub(crate) fn clear_pdf_failure(conn: &Connection, work_id: &str) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn browser_allowed(requested: bool) -> bool {
-    requested && std::env::var("PAPERLIT_NO_BROWSER").ok().as_deref() != Some("1")
+pub(super) fn browser_allowed(requested: bool) -> Result<bool> {
+    if !requested || std::env::var("PAPERLIT_NO_BROWSER").ok().as_deref() == Some("1") {
+        return Ok(false);
+    }
+    crate::config::allow_browser()
 }
 
 fn browser_python() -> std::ffi::OsString {
@@ -129,6 +134,23 @@ fn browser_python() -> std::ffi::OsString {
 }
 
 fn browser_fetch(source: &str, id: &str, urls: &[String], target: &Path) -> Result<()> {
+    let chrome_path = crate::config::chrome_path()?;
+    let Some(chrome_path) = chrome_path else {
+        return Err(fail_pdf(
+            "chrome-unconfigured",
+            "未设置 Chrome 路径，请按 5 打开设置页配置 Chrome 路径（或在用户 config.toml 设置 chrome_path）",
+        ));
+    };
+    if let Err(reason) = crate::config::validate_chrome_path(&chrome_path) {
+        return Err(fail_pdf(
+            "chrome-missing",
+            format!(
+                "Chrome 路径无效（{reason}）：{}；请按 5 打开设置页检查 Chrome 路径",
+                chrome_path.display()
+            ),
+        ));
+    }
+    let timeout = crate::config::browser_timeout()?;
     let script = std::env::var_os("PAPERLIT_BROWSER_SCRIPT")
         .map(PathBuf::from)
         .or_else(|| scripts_dir().map(|dir| dir.join("pdf_fetch.py")))
@@ -145,6 +167,8 @@ fn browser_fetch(source: &str, id: &str, urls: &[String], target: &Path) -> Resu
         "id": id,
         "urls": urls,
         "target": target,
+        "chrome_path": chrome_path,
+        "timeout": timeout,
     });
     let output = Command::new(&python)
         .arg(&script)
@@ -198,7 +222,7 @@ pub(super) fn fetch_pdf_hybrid(
         Ok(Some(path)) => Ok(path),
         Ok(None) => Err(fail_pdf("no-pdf", "没有可用的开放获取 PDF 链接")),
         Err(http_err) => {
-            if browser_allowed(allow_browser) {
+            if browser_allowed(allow_browser)? {
                 match browser_fetch(source, id, &urls, target) {
                     Ok(()) => Ok(target.to_path_buf()),
                     Err(browser_err) => Err(anyhow::Error::new(
@@ -440,7 +464,25 @@ mod tests {
                 at: 1
             }
             .label(),
-            "验证循环（检查代理 IP）"
+            "验证循环（检查浏览器或代理）"
+        );
+        assert_eq!(
+            PdfFailure {
+                code: "chrome-unconfigured".into(),
+                message: String::new(),
+                at: 1
+            }
+            .label(),
+            "未配置 Chrome 路径（按 5 设置）"
+        );
+        assert_eq!(
+            PdfFailure {
+                code: "chrome-missing".into(),
+                message: String::new(),
+                at: 1
+            }
+            .label(),
+            "Chrome 路径无效（按 5 设置）"
         );
         assert_eq!(reason_of(&fail_pdf("login", "x")), "login");
     }

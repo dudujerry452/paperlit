@@ -1483,13 +1483,6 @@ pub struct GrabResult {
     pub abstract_only: bool,
 }
 
-/// Default grab destination: `PAPERLIT_GRAB_DIR`, else `/tmp/paperlit-grab`.
-pub fn grab_dir() -> PathBuf {
-    std::env::var_os("PAPERLIT_GRAB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/paperlit-grab"))
-}
-
 fn assess_md(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
     let pages = convert::count_pages(&text);
@@ -1540,7 +1533,10 @@ pub(crate) fn grab_with_warnings(
             ))
         }
     };
-    let dest = dest.map(Path::to_path_buf).unwrap_or_else(grab_dir);
+    let dest = match dest {
+        Some(path) => path.to_path_buf(),
+        None => crate::config::grab_dir()?,
+    };
     let dir = dest.join(&source).join(safe_id(&id));
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
 

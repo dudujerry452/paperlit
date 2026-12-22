@@ -145,7 +145,7 @@
 - **FR-PDF-9** 不引入 `pymupdf4llm` 作为运行时依赖。
 - **FR-PDF-10** `regen-md <work_id>` / TUI `M` 复用本地或缓存的 PDF，生成独立版本，正文有效才切换。旧 MD 与报告、笔记和 PDF 原件保留；不改变文献 ID、来源、分组、星标与状态。
 - **FR-PDF-11** `restore-md <work_id>` / TUI `U` 逐次恢复到上个版本，直至原始附件状态。两条命令支持 JSON；操作失败不改变当前选择，切换后不得检索到旧 MD 的语义片段，不自动执行索引重建。
-- **FR-PDF-12** `fetch-pdf <work_id> [--force] [--no-browser] [--json]` / TUI `P` 为已有本地文献或远端缓存重新拉取 PDF 并转换 Markdown，不新建 work，不改变来源、状态、分组、星标、短备注；默认拒绝已有 PDF，`--force`/`y` 确认后另存并保留旧 PDF、报告和 Markdown 版本，字节相同时不新增版本。下载先走普通 HTTP，失败且允许图形浏览器时弹出可见 Chromium 让用户手工完成 Cloudflare 验证或登录；浏览器逻辑集中在共享适配器，来源适配器只提供候选 URL 和范围校验；不保存密码，只把限定域的会话状态存到用户缓存，WSL/无图形环境明确报错。失败类别持久化到 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示，成功后清除。
+- **FR-PDF-12** `fetch-pdf <work_id> [--force] [--no-browser] [--json]` / TUI `P` 为已有本地文献或远端缓存重新拉取 PDF 并转换 Markdown，不新建 work，不改变来源、状态、分组、星标、短备注；默认拒绝已有 PDF，`--force`/`y` 确认后另存并保留旧 PDF、报告和 Markdown 版本，字节相同时不新增版本。下载先走普通 HTTP，失败且允许图形浏览器时使用共享真实 Chrome 适配器（Patchright 驱动 + 用户配置的 Chrome 可执行文件）弹出可见窗口，让用户手工完成 Cloudflare 验证或登录；真实 Chrome 路径缺失或不可执行时拉取直接失败（`chrome-unconfigured` / `chrome-missing`），提示按 `5` 打开设置页检查时 `chrome_path`，不得静默改用内置 Chromium。浏览器逻辑集中在共享适配器，来源适配器只提供候选 URL 和范围校验；不保存密码，真实 Chrome 使用限定来源/域名的独立持久化 profile（0700）放在用户浏览器缓存下，CNKI 仍使用内置 Chromium 与限定域 JSON 会话。验证按 `browser_timeout` 超时，拒绝循环时明确报错；WSL/无图形环境明确报错。失败类别持久化到 `meta` 的 `pdf-status:<work_id>`，TUI 详情显示，成功后清除。
 
 ### FR-NOTE：笔记
 
@@ -182,7 +182,7 @@
 
 - **FR-GRAB-1** `grab <remote-id> [--dest <dir>] [--json]`；输入与 `promote` 相同（`source:id`/DOI/arXiv/OpenAlex `W…`/PMID），不接受自然语言检索词。
 - **FR-GRAB-2** 复用 promote 的抓取链与回退：原生获取题录或全文 → PDF URL 解析/下载 → 远端文本仅摘要时 PDF→Markdown；失败只 warning 不阻断。
-- **FR-GRAB-3** 输出目录默认 `$PAPERLIT_GRAB_DIR`，否则 `/tmp/paperlit-grab/<source>/<id>/`，包含 `report.md`、`paper.pdf`（若有）、`paper.md`（若有）。
+- **FR-GRAB-3** 输出目录默认按环境变量 `PAPERLIT_GRAB_DIR` > 用户设置 `grab_dir` > Nix 默认 `grab_dir` > `/tmp/paperlit-grab` 解析，布局 `<source>/<id>/`，包含 `report.md`、`paper.pdf`（若有）、`paper.md`（若有）。
 - **FR-GRAB-4** 不写 catalog：不建 `work_id`、不写 `works/files/events`、不重建 FTS/语义索引；不需要 `init`。
 - **FR-GRAB-5** 输出保留 `source`/`id`/`origin` 与 `[REMOTE·<source>]` 语义，并标明“未入库”。
 - **FR-GRAB-6** 已存在的 `paper.pdf`/`paper.md`/`report.md` 直接复用，不重复下载/转换。
@@ -191,7 +191,7 @@
 
 - **FR-REMOTE-1** 按策略请求搜索接口，或按 `source:id`、DOI、arXiv、OpenAlex W 编号、PMID 请求详情。
 - **FR-REMOTE-2** 远端结果默认只读，不写 catalog；`promote` 时才落盘到 `remote/`。
-- **FR-REMOTE-3** 原生解析 JSON、Markdown 和 PubMed XML；`grab`、`promote` 优先用 `curl` 下载 PDF，失败时在允许图形浏览器且未设置 `PAPERLIT_NO_BROWSER=1` 的条件下使用共享的可见 Playwright 适配器人工验证后下载。本地 `find/search/get` 必须离线可用。
+- **FR-REMOTE-3** 原生解析 JSON、Markdown 和 PubMed XML；`grab`、`promote` 优先用 `curl` 下载 PDF，失败时在允许图形浏览器（设置 `allow_browser = false` 或 `PAPERLIT_NO_BROWSER=1` 可关闭）且配置了有效真实 Chrome 路径的条件下使用共享可见适配器人工验证后下载；未配置路径时失败并提示设置页。本地 `find/search/get` 必须离线可用。
   - 下载写 `<pdf>.part`，失败保留并用 `curl -C -` 续传；服务器不支持 range（curl 33）时重试一次从头下载。
   - `--max-time` 默认 3600s，另用 `--speed-limit 1024 --speed-time 120` 中止真正停顿的传输；`PAPERLIT_CURL_MAX_TIME` 可覆盖。
 - **FR-REMOTE-4** 远端结果必须保留 `source`、`id`、标题、时间等元数据。
@@ -240,7 +240,9 @@
 - **FR-TUI-7** “# 未分组”动态显示没有任何分组关系的本地文献。加入任一组或离开最后一组时自动更新，不创建真实分组。
 - **FR-TUI-8** 左栏 n 新建、e 编辑、d 删除自定义组，删除时显示组名和成员数，只有 y 确认；删除后切到“# 未分组”。其他面板的自定义命令不受影响。
 - **FR-TUI-9** 本地文献和远端缓存每篇可保存一条短备注（`meta` 中的 `remark:<work_id>`），在详情顶部显示。按 `b` 编辑，Enter 保存，Esc 取消，空白保存即删除。备注独立于笔记附件、分组、星标、正文版本与检索，缓存转入本地后保留。不自动缓存或入库，不在事件日志中保存备注内容。
-- **FR-TUI-10** 选中本地文献或远端缓存按 `P` 拉取缺失 PDF；已有 PDF 时显示确认弹窗，只有 `y` 才重新拉取。后端在独立进程组运行并可通过 Esc 取消；弹窗等待人工验证期间终端保持响应，完成后刷新当前文献。远端未缓存结果需先 `g`/`i`。
+- **FR-TUI-10** 选中本地文献或远端缓存按 `P` 拉取缺失 PDF；已有 PDF 时显示确认弹窗，只有 `y` 才重新拉取。后端在独立进程组运行并可通过 Esc 取消；弹窗等待人工验证期间终端保持响应，完成后刷新当前文献。远端未缓存结果需先 `g`/`i`。未配置或无效真实 Chrome 路径时失败，并提示按 `5` 打开设置页。
+- **FR-TUI-11** 按 `5` 打开独立全屏设置页，与 1–4 主屏切换；`Esc` 或 `1–4` 返回主屏并保留原文献库、选中项和滚动位置。可编辑项：`chrome_path`、`browser_timeout`（0–86400 秒）、`remote_source`、`grab_dir`、`allow_browser`；`Enter` 编辑或切换布尔项，`j/k` 选择，`R` 重新读取；显示每项来源（内置默认/Nix 默认/用户/环境变量）、Chrome 路径可用性以及只读的数据目录、数据库、模型目录、浏览器缓存和配置文件路径。
+- **FR-TUI-12** 全局设置只保存在 TOML，不写入 `catalog.db`。Nix 管理的系统默认文件 `/etc/paperlit/config.toml` 只读，用户文件 `$XDG_CONFIG_HOME/paperlit/config.toml` 可写；优先级为环境变量 > 用户文件 > 系统默认 > 内置默认。TUI 写入只改用户文件，保留注释和自定义命令，未知键由解析报错；用户文件是符号链接时拒绝覆盖并提示由 Nix 管理系统层。
 
 ### FR-CLI：命令行与机器接口
 
@@ -464,7 +466,10 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
   cache/
   logs/
 
-/tmp/paperlit-grab/            # grab 默认落盘（可 --dest / PAPERLIT_GRAB_DIR）
+/etc/paperlit/config.toml      # Nix 管理的系统默认设置（只读）
+$XDG_CONFIG_HOME/paperlit/config.toml  # 用户设置与外部命令；TUI 只写这里
+$XDG_CACHE_HOME/paperlit/browser/      # 浏览器会话/真实 Chrome 独立 profile
+/tmp/paperlit-grab/            # grab 默认落盘（可 --dest / PAPERLIT_GRAB_DIR 或 grab_dir）
   <source>/<id>/
     report.md
     paper.pdf
@@ -472,6 +477,7 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
 ```
 
 - 语料根 `PAPERLIT_ROOT`，默认取数据目录下的 `library/`；数据目录 `PAPERLIT_DATA`；模型目录 `PAPERLIT_MODEL_DIR`。
+- 设置文件与数据库分开：Nix 默认 `/etc/paperlit/config.toml`（可用 `PAPERLIT_SYSTEM_CONFIG` 覆盖），用户文件 `$XDG_CONFIG_HOME/paperlit/config.toml`。环境变量 `PAPERLIT_CHROME_PATH`、`PAPERLIT_BROWSER_TIMEOUT`、`PAPERLIT_GRAB_DIR`、`PAPERLIT_NO_BROWSER`、`PAPERLIT_REMOTE_SOURCE` 覆盖对应设置。
 - v1 默认不往语料目录写派生文件；`--write-md` 才写。
 - catalog 不放进 `~/papers` 的 git 仓库。
 

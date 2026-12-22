@@ -121,12 +121,14 @@ class StealthBrowser:
     """
 
     def __init__(self, pw, *, state_path, allowed_url=lambda url: url.startswith("https://"),
-                 locale="en-US", timezone_id="UTC"):
+                 locale="en-US", timezone_id="UTC", executable_path=None):
         self.pw = pw
         self.state_path = Path(state_path)
         self.allowed_url = allowed_url
         self.locale = locale
         self.timezone_id = timezone_id
+        self.executable_path = Path(executable_path) if executable_path else None
+        self.profile_dir = None
         self.browser = None
         self.context = None
         self.visible = False
@@ -139,9 +141,29 @@ class StealthBrowser:
         )
 
     def launch(self, visible):
-        if self.browser:
-            self.browser.close()
+        if self.browser or self.context:
+            self.close()
         self.visible = visible
+        if self.executable_path:
+            profile = self.state_path.with_name(self.state_path.stem + "-profile")
+            profile.mkdir(parents=True, exist_ok=True, mode=0o700)
+            try:
+                os.chmod(profile, 0o700)
+            except OSError:
+                pass
+            self.profile_dir = profile
+            # Real Chrome with Patchright's recommended persistent context:
+            # do not override UA, locale, timezone, viewport or headers.
+            self.context = self.pw.chromium.launch_persistent_context(
+                str(profile),
+                executable_path=str(self.executable_path),
+                headless=not visible,
+                no_viewport=True,
+                accept_downloads=True,
+                args=["--no-first-run", "--no-default-browser-check"],
+            )
+            self.browser = self.context.browser
+            return self.context
         self.browser = self.pw.chromium.launch(
             channel="chromium",
             headless=not visible,
@@ -180,15 +202,23 @@ class StealthBrowser:
         return state
 
     def save(self):
-        if self.context is None:
+        if self.context is None or self.executable_path:
             return
         state = self.filter_state(self.context.storage_state())
         cache_json(self.state_path, state)
 
     def close(self):
-        if self.browser:
+        if self.context is not None:
+            try:
+                self.context.close()
+            except Exception:
+                pass
+            finally:
+                self.context = None
+        if self.browser is not None:
             try:
                 self.browser.close()
+            except Exception:
+                pass
             finally:
                 self.browser = None
-                self.context = None

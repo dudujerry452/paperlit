@@ -82,7 +82,7 @@ def save_bytes(data, target):
 
 
 class PdfAdapter(StealthBrowser):
-    def __init__(self, pw, *, state_path, urls):
+    def __init__(self, pw, *, state_path, urls, executable_path=None):
         self.hosts = allowed_scope(urls)
         super().__init__(
             pw,
@@ -90,6 +90,7 @@ class PdfAdapter(StealthBrowser):
             allowed_url=self.allowed,
             locale="en-US",
             timezone_id="UTC",
+            executable_path=executable_path,
         )
 
     def allowed(self, url):
@@ -118,8 +119,10 @@ class Capture:
             self.last_status = response.status
             self.last_headers = response.headers
             self.last_url = response.url
-            if is_pdf_response(response):
-                self.responses.append(response)
+        # Chrome's built-in PDF viewer fetches the document through an
+        # extension URL, so do not restrict PDF capture to resource_type=document.
+        if is_pdf_response(response):
+            self.responses.append(response)
 
     def take(self, target):
         for download in self.downloads:
@@ -143,6 +146,15 @@ class Capture:
 
 
 class PdfBrowser(PdfAdapter):
+    def __init__(self, pw, *, state_path, urls, chrome_path=None, timeout=None):
+        super().__init__(
+            pw,
+            state_path=state_path,
+            urls=urls,
+            executable_path=chrome_path,
+        )
+        self.timeout = TIMEOUT if timeout is None else float(timeout)
+
     def fetch_via_page(self, page, url, target):
         try:
             result = page.evaluate(FETCH_JS, url)
@@ -206,7 +218,7 @@ class PdfBrowser(PdfAdapter):
                 page.goto(url, wait_until="commit", timeout=8000)
             except Exception:
                 pass
-            deadline = monotonic() + TIMEOUT
+            deadline = monotonic() + self.timeout
             last_try = 0.0
             last_url = page.url
             stable_since = monotonic()
@@ -245,8 +257,8 @@ class PdfBrowser(PdfAdapter):
                     last_clearance = clearances
                     if clearance_changes >= 1:
                         return False, "challenge-loop", (
-                            "Cloudflare 验证反复循环：挑战域名与目标站点的出口 IP 不一致，"
-                            "请检查代理的 IPv4/IPv6 路由"
+                            "Cloudflare 验证反复循环：可能被识别为自动化浏览器，"
+                            "或代理出口/会话不稳定，请检查浏览器与网络设置"
                         )
                 # Never issue network requests while Cloudflare or a login
                 # form is still active; repeated fetches can reset Turnstile.
@@ -273,10 +285,22 @@ class PdfBrowser(PdfAdapter):
             return False, "browser-unavailable", "无法打开浏览器验证窗口，请检查图形桌面（WSL 需要 WSLg）。"
 
     def run(self, urls, target):
+        # Real Chrome already knows the HTTP request failed; go straight to
+        # the visible context instead of sending a detectable headless request.
+        if self.executable_path:
+            last = (False, "network", "所有 PDF 地址都下载失败。")
+            for url in urls:
+                ok, code, message = self.wait_visible(url, target)
+                if ok:
+                    return True, None, None
+                last = (False, code, message)
+                if code in ("no-pdf", "non-pdf", "challenge-loop"):
+                    return last
+            return last
         try:
             self.launch(False)
         except Exception:
-            return False, "browser-unavailable", "无法启动 Chromium，请检查 Playwright 与图形环境。"
+            return False, "browser-unavailable", "无法启动浏览器，请检查图形环境与浏览器配置。"
         capture = Capture()
         page = capture.attach(self.context.new_page())
         for url in urls:
@@ -297,6 +321,22 @@ class PdfBrowser(PdfAdapter):
         return False, "network", "所有 PDF 地址都下载失败。"
 
 
+def require_chrome(request):
+    raw = request.get("chrome_path")
+    if not isinstance(raw, str) or not raw.strip():
+        stop(
+            "未设置 Chrome 路径，请按 5 打开设置页配置 Chrome 路径。",
+            "chrome-unconfigured",
+        )
+    path = Path(raw).expanduser()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        stop(
+            f"Chrome 路径不存在或不可执行：{path}；请按 5 打开设置页检查 Chrome 路径。",
+            "chrome-missing",
+        )
+    return str(path)
+
+
 def main():
     request = json.loads(sys.argv[1])
     urls = [url for url in request.get("urls", []) if isinstance(url, str)]
@@ -309,13 +349,27 @@ def main():
         Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "paperlit/browser"
     ))
     state_path = root / f"{safe_id(source)}-{safe_id(host)}.json"
+    chrome_path = require_chrome(request)
     try:
-        from playwright.sync_api import sync_playwright
+        timeout = float(request.get("timeout", os.getenv("PAPERLIT_BROWSER_TIMEOUT", "600")))
+    except (TypeError, ValueError):
+        timeout = TIMEOUT
+    try:
+        from patchright.sync_api import sync_playwright
     except ModuleNotFoundError:
-        stop("缺少 Playwright，请使用带 Playwright 的 Python 环境。", "browser-unavailable")
+        stop(
+            "缺少 Patchright，请使用带 Patchright 的 Python 环境。",
+            "browser-unavailable",
+        )
     try:
         with sync_playwright() as pw:
-            browser = PdfBrowser(pw, state_path=state_path, urls=urls)
+            browser = PdfBrowser(
+                pw,
+                state_path=state_path,
+                urls=urls,
+                chrome_path=chrome_path,
+                timeout=timeout,
+            )
             try:
                 ok, code, message = browser.run(urls, target)
             finally:

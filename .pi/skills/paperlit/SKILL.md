@@ -164,7 +164,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 在终端界面选中本地文献或远端缓存，按 `b` 编辑短备注，Enter 保存，Esc 取消，清空后保存可删除。备注只在库内按文献编号保存，与 `read --note` 读取的笔记附件不同，不参与检索。
 - 终端界面的“精选文献”仅指手动星标，不代表 `curated`。终端界面按 `g` 存远端缓存（不同于命令行 `grab`），`i` 将远端结果或缓存正式入库，`I` 入库并加星，`c` 切换星标。“# 未分组”是无分组的本地文献视图。加星不改变默认检索范围，不能据此自动执行 curate。
 - 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`，也不要自动 `fetch-pdf`。
-- 用户明确要求重新拉取某篇已有文献的 PDF、但不新建文献时用 `"$PL" fetch-pdf <work_id>`（TUI 大写 `P`）。已有 PDF 需用户确认后加 `--force`；新 PDF 另存，旧 PDF、报告和版本保留。下载先走普通 HTTP，遇到 Cloudflare 或登录墙会弹出可见 Chromium，需用户在窗口中手工验证；`--no-browser` 或 `PAPERLIT_NO_BROWSER=1` 可禁用。无图形环境会报错，不能当作成功。TUI 详情会显示缺少 PDF 的失败类别；语义索引不会自动重建。
+- 用户明确要求重新拉取某篇已有文献的 PDF、但不新建文献时用 `"$PL" fetch-pdf <work_id>`（TUI 大写 `P`）。已有 PDF 需用户确认后加 `--force`；新 PDF 另存，旧 PDF、报告和版本保留。下载先走普通 HTTP，遇到 Cloudflare 或登录墙会使用设置页配置的真实 Chrome（Patchright 驱动）弹出可见窗口，需用户在窗口中手工验证；`--no-browser`、`PAPERLIT_NO_BROWSER=1` 或设置 `allow_browser = false` 可禁用。未配置或无效的真实 Chrome 路径会失败并提示按 `5` 打开设置页，不得静默改用内置 Chromium。无图形环境会报错，不能当作成功。TUI 详情会显示缺少 PDF 的失败类别；语义索引不会自动重建。
 
 ## 6. 输出契约
 
@@ -204,4 +204,4 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 
 仅用户明确要求时执行 `regen-md <work_id> --json`（TUI 大写 M）或 `restore-md <work_id> --json`（大写 U）。前者用已有 PDF 生成并切换新版，后者逐版恢复；两者都写入 catalog，不用于只读预览。原附件保留，用 `read <work_id> --path` 查当前路径。公式能排版不等于内容正确。切换不会自动重建语义索引，不擅自执行 reindex。
 
-用户要求为已有文献补拉或重拉 PDF 且不新建文献时，执行 `fetch-pdf <work_id> [--force] [--no-browser] [--json]`（TUI 大写 `P`）。默认只处理缺 PDF 的文献；已有 PDF 必须经用户确认后再加 `--force` 或 TUI 按 `P` 后按 `y`。命令会复用共享浏览器适配器，在遇到 Cloudflare 人机验证或登录墙时弹出可见 Chromium 等待用户手工完成；不保存密码，只缓存限定域的会话状态。没有图形环境（例如未配置 WSLg 的 WSL）会明确报错。失败原因记录在 `meta` 的 `pdf-status:<work_id>` 并显示在 TUI 详情，成功后清除。
+用户要求为已有文献补拉或重拉 PDF 且不新建文献时，执行 `fetch-pdf <work_id> [--force] [--no-browser] [--json]`（TUI 大写 `P`）。默认只处理缺 PDF 的文献；已有 PDF 必须经用户确认后再加 `--force` 或 TUI 按 `P` 后按 `y`。命令会复用共享真实 Chrome 适配器，在遇到 Cloudflare 人机验证或登录墙时弹出可见窗口等待用户手工完成；使用前要求 `chrome_path` 存在且可执行，未设置时失败并提示按 `5` 打开设置页（TUI 设置页可改 `chrome_path`、`browser_timeout`、`remote_source`、`grab_dir`、`allow_browser`）。不保存密码；真实 Chrome 使用限定来源/域名的独立 profile，CNKI 另用内置 Chromium 与限定域会话。没有图形环境（例如未配置 WSLg 的 WSL）会明确报错。全局设置与数据库分开：系统默认 `/etc/paperlit/config.toml`（Nix 管理只读），用户文件 `$XDG_CONFIG_HOME/paperlit/config.toml`，环境变量优先；TUI 只写用户文件。失败原因记录在 `meta` 的 `pdf-status:<work_id>` 并显示在 TUI 详情，成功后清除。

@@ -5,7 +5,7 @@ mod data;
 mod view;
 
 use crate::{
-    config::Config,
+    config::{self, Config, Settings},
     groups::{self, GroupSummary},
     remote,
     versions::{self, Change},
@@ -38,6 +38,41 @@ enum Panel {
 }
 const PANELS: [Panel; 4] = [Panel::Library, Panel::Papers, Panel::Details, Panel::Files];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Main,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SettingKey {
+    ChromePath,
+    BrowserTimeout,
+    RemoteSource,
+    GrabDir,
+    AllowBrowser,
+}
+
+const SETTINGS: [SettingKey; 5] = [
+    SettingKey::ChromePath,
+    SettingKey::BrowserTimeout,
+    SettingKey::RemoteSource,
+    SettingKey::GrabDir,
+    SettingKey::AllowBrowser,
+];
+
+impl SettingKey {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ChromePath => "Chrome 路径",
+            Self::BrowserTimeout => "浏览器验证超时",
+            Self::RemoteSource => "默认远端来源",
+            Self::GrabDir => "抓取目录",
+            Self::AllowBrowser => "弹出浏览器验证",
+        }
+    }
+}
+
 #[derive(Default)]
 struct GroupForm {
     index: Option<usize>,
@@ -54,6 +89,7 @@ enum Overlay {
     DeleteGroup(usize),
     Remark(String, usize),
     ConfirmPdf(String),
+    Setting(SettingKey, String, usize),
 }
 enum Done {
     Results(String, Vec<Row>, Vec<String>),
@@ -78,8 +114,11 @@ struct Job {
 struct App {
     cfg: Config,
     commands: Commands,
+    screen: Screen,
     focus: Panel,
     overlay: Option<Overlay>,
+    settings: Settings,
+    settings_selected: usize,
     groups: Vec<GroupSummary>,
     shelf: usize,
     results: Option<String>,
@@ -95,13 +134,17 @@ impl App {
     fn new(cfg: Config, commands: Commands) -> Result<Self> {
         let groups = data::groups(&cfg)?;
         let rows = data::browse(&cfg, 0, &groups)?;
+        let settings = config::settings()?;
         let mut app = Self {
             cfg,
             commands,
-            groups,
-            rows,
+            screen: Screen::Main,
             focus: Panel::Papers,
             overlay: None,
+            settings,
+            settings_selected: 0,
+            groups,
+            rows,
             shelf: 0,
             results: None,
             selected: 0,
@@ -151,6 +194,77 @@ impl App {
         self.groups = groups;
         self.shelf = shelf;
         self.browse(shelf)
+    }
+
+    fn reload_settings(&mut self) -> Result<()> {
+        self.settings = config::settings()?;
+        self.settings_selected = self.settings_selected.min(SETTINGS.len() - 1);
+        Ok(())
+    }
+
+    fn open_settings(&mut self) -> Result<()> {
+        self.reload_settings()?;
+        self.screen = Screen::Settings;
+        self.overlay = None;
+        self.status.clear();
+        Ok(())
+    }
+
+    fn setting_draft(&self, key: SettingKey) -> String {
+        match key {
+            SettingKey::ChromePath => self
+                .settings
+                .chrome_path
+                .value
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            SettingKey::BrowserTimeout => self.settings.browser_timeout.value.to_string(),
+            SettingKey::RemoteSource => self.settings.remote_source.value.clone(),
+            SettingKey::GrabDir => self.settings.grab_dir.value.display().to_string(),
+            SettingKey::AllowBrowser => {
+                if self.settings.allow_browser.value {
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
+        }
+    }
+
+    fn save_setting_draft(&mut self, key: SettingKey, raw: &str) -> Result<()> {
+        match key {
+            SettingKey::ChromePath => config::save_chrome_path(raw)?,
+            SettingKey::BrowserTimeout => {
+                let seconds: u64 = raw
+                    .trim()
+                    .parse()
+                    .context("浏览器验证超时必须是 0–86400 的整数")?;
+                ensure!(seconds <= 86_400, "浏览器验证超时必须在 0–86400 秒之间");
+                config::save_browser_timeout(seconds)?;
+            }
+            SettingKey::RemoteSource => {
+                let spec = remote::canonical_source(raw.trim())?;
+                config::save_remote_source(&spec)?;
+            }
+            SettingKey::GrabDir => config::save_grab_dir(raw)?,
+            SettingKey::AllowBrowser => {
+                config::save_allow_browser(!matches!(raw.trim(), "false" | "0"))?
+            }
+        }
+        self.reload_settings()?;
+        Ok(())
+    }
+
+    fn toggle_allow_browser(&mut self) -> Result<()> {
+        let enabled = !self.settings.allow_browser.value;
+        config::save_allow_browser(enabled)?;
+        self.reload_settings()?;
+        self.status = format!(
+            "已保存设置 · 弹出浏览器验证：{}",
+            if enabled { "允许" } else { "关闭" }
+        );
+        Ok(())
     }
 
     fn start(
@@ -562,6 +676,38 @@ impl App {
                 }
                 Overlay::Group(form)
             }
+            Overlay::Setting(setting_key, mut draft, mut cursor) => {
+                match key {
+                    Key::Char(c) if !c.is_control() => {
+                        draft.insert(cursor, c);
+                        cursor += c.len_utf8();
+                    }
+                    Key::Left | Key::Backspace if cursor > 0 => {
+                        cursor = draft.floor_char_boundary(cursor - 1);
+                        if key == Key::Backspace {
+                            draft.remove(cursor);
+                        }
+                    }
+                    Key::Right if cursor < draft.len() => {
+                        cursor = draft.ceil_char_boundary(cursor + 1);
+                    }
+                    Key::Home => cursor = 0,
+                    Key::End => cursor = draft.len(),
+                    Key::Delete => {
+                        draft.clear();
+                        cursor = 0;
+                    }
+                    Key::Enter => match self.save_setting_draft(setting_key, &draft) {
+                        Ok(()) => {
+                            self.status = format!("已保存设置 · {}", setting_key.label());
+                            return Ok(());
+                        }
+                        Err(err) => self.status = format!("错误 · {err:#}"),
+                    },
+                    _ => {}
+                }
+                Overlay::Setting(setting_key, draft, cursor)
+            }
             Overlay::ConfirmPdf(id) => {
                 if key == Key::Char('y') {
                     return self.start_fetch_pdf(id, true);
@@ -613,10 +759,49 @@ impl App {
             self.overlay_key(overlay, key)?;
             return Ok(Action::Stay);
         }
+        if self.screen == Screen::Settings {
+            match key {
+                Key::Char('q') => return Ok(Action::Quit),
+                Key::Char('?') => self.overlay = Some(Overlay::Help(0)),
+                Key::Char(c @ '1'..='4') => {
+                    self.screen = Screen::Main;
+                    self.focus = PANELS[c as usize - '1' as usize];
+                }
+                Key::Esc => self.screen = Screen::Main,
+                Key::Char('5') => self.open_settings()?,
+                Key::Char('j') | Key::Down => {
+                    self.settings_selected = (self.settings_selected + 1).min(SETTINGS.len() - 1);
+                }
+                Key::Char('k') | Key::Up => {
+                    self.settings_selected = self.settings_selected.saturating_sub(1);
+                }
+                Key::Home => self.settings_selected = 0,
+                Key::End | Key::Char('G') => self.settings_selected = SETTINGS.len() - 1,
+                Key::Char('R') => {
+                    self.reload_settings()?;
+                    self.status = "已重新读取设置".into();
+                }
+                Key::Enter => match SETTINGS[self.settings_selected] {
+                    SettingKey::AllowBrowser => {
+                        if let Err(err) = self.toggle_allow_browser() {
+                            self.status = format!("错误 · {err:#}");
+                        }
+                    }
+                    key => {
+                        let draft = self.setting_draft(key);
+                        let cursor = draft.len();
+                        self.overlay = Some(Overlay::Setting(key, draft, cursor));
+                    }
+                },
+                _ => {}
+            }
+            return Ok(Action::Stay);
+        }
         let p = self.focus as usize;
         match key {
             Key::Char('q') => return Ok(Action::Quit),
             Key::Char('?') => self.overlay = Some(Overlay::Help(0)),
+            Key::Char('5') => self.open_settings()?,
             Key::Char(c @ '1'..='4') => self.focus = PANELS[c as usize - '1' as usize],
             Key::BackTab | Key::Char('h') | Key::Left => self.focus = PANELS[(p + 3) % 4],
             Key::Tab | Key::Char('l') | Key::Right => self.focus = PANELS[(p + 1) % 4],
@@ -638,12 +823,7 @@ impl App {
                 ensure!(self.job.is_none(), "任务进行中");
                 let mode = match c {
                     's' => Search::Semantic,
-                    'r' => Search::Remote(
-                        self.commands
-                            .remote_source
-                            .clone()
-                            .unwrap_or_else(|| "keyword".into()),
-                    ),
+                    'r' => Search::Remote(self.settings.remote_source.value.clone()),
                     _ => Search::Find,
                 };
                 self.overlay = Some(Overlay::Input(mode, String::new()));

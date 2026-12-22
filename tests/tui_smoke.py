@@ -48,10 +48,14 @@ class Fixture(BaseHTTPRequestHandler):
 def run(root, url):
     exe = Path(__file__).resolve().parents[1] / 'bin/paperlit'
     env = dict(os.environ, PAPERLIT_DATA=str(root), XDG_CONFIG_HOME=str(root),
+               PAPERLIT_SYSTEM_CONFIG=str(root/'system-config.toml'),
                PAPERLIT_CNKI_PYTHON=str(root/'cnki'),
                ALPHAXIV_WEB_URL=url, ALPHAXIV_API_URL=url, PAPERLIT_CURL='false',
                PAPERLIT_GRAB_DIR=str(root/'grab'), PATH=f'{root}:{os.environ["PATH"]}')
     env.pop('TMUX', None)
+    for key in ('PAPERLIT_CHROME_PATH', 'PAPERLIT_REMOTE_SOURCE',
+                'PAPERLIT_BROWSER_TIMEOUT', 'PAPERLIT_NO_BROWSER'):
+        env.pop(key, None)
     helper = root/'convert.py'
     helper.write_text('print("## Page 1")\nprint("new full text " * 40)\n')
     env['PAPERLIT_PDF2MD'] = str(helper)
@@ -69,6 +73,7 @@ def run(root, url):
     cfg = root/'paperlit/config.toml'
     cfg.parent.mkdir()
     cfg.write_text('pdf=["xdg-open","{path}"]\n[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
+    (root/'system-config.toml').write_text('browser_timeout = 77\n')
     sp.run([exe, 'remote', '--default', 'keyword,embedding'], env=env, check=True)
     (root/'open').write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$PAPERLIT_DATA/log"\n')
     (root/'open').chmod(0o755)
@@ -117,6 +122,24 @@ for _ in range(200):
     try:
         tmux('new-session', '-d', '-x', '115', '-y', '22', str(exe), 'tui')
         print(expect('Sample Paper'))
+        # The settings screen is separate from the 1-4 panel screen; Nix defaults
+        # and user overrides stay in separate TOML layers.
+        expect('5 设置', '5')
+        screen = expect('Chrome 路径')
+        assert '浏览器验证超时' in screen and '77 秒' in screen and 'Nix 默认' in screen, screen
+        expect('设置 · Chrome 路径', 'Enter')
+        screen = expect('已保存设置 · Chrome 路径', '/bin/sh', 'Enter')
+        assert '/bin/sh' in cfg.read_text(), cfg.read_text()
+        expect('设置 · 浏览器验证超时', 'j', 'Enter')
+        screen = expect('已保存设置 · 浏览器验证超时', 'DC', '42', 'Enter')
+        assert '42 秒' in screen and '[用户]' in screen, screen
+        cfg_text = cfg.read_text()
+        assert 'browser_timeout = 42' in cfg_text and '[[custom]]' in cfg_text, cfg_text
+        expect('已保存设置 · 弹出浏览器验证：关闭', 'j', 'j', 'j', 'Enter')
+        assert 'allow_browser = false' in cfg.read_text()
+        expect('已保存设置 · 弹出浏览器验证：允许', 'Enter')
+        assert 'allow_browser = true' in cfg.read_text()
+        expect('Sample Paper', 'Escape')
         # A short remark is work metadata, not a note attachment or a search snippet.
         expect('文献备注 · test1', 'b')
         screen = expect('已保存备注', '复读3', 'Left', 'BSpace', '核', 'End', '页', 'Enter')

@@ -1,9 +1,12 @@
 """Offline checks for the shared stealth browser and generic PDF adapter."""
+import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 import unittest
 from unittest.mock import patch
 
@@ -133,6 +136,41 @@ class Adapter(unittest.TestCase):
             self.assertTrue(adapter.allowed("https://cdn.acm.org/x.pdf"))
             self.assertFalse(adapter.allowed("https://evil.example/x.pdf"))
             self.assertFalse(adapter.allowed("file:///etc/passwd"))
+
+
+class ChromeSettings(unittest.TestCase):
+    def test_require_chrome_path_errors(self):
+        for request, code in [
+            ({}, "chrome-unconfigured"),
+            ({"chrome_path": "/definitely/missing/chrome"}, "chrome-missing"),
+        ]:
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+                pdf_fetch.require_chrome(request)
+            self.assertEqual(raised.exception.code, 5)
+            self.assertEqual(json.loads(out.getvalue())["code"], code)
+        self.assertEqual(
+            pdf_fetch.require_chrome({"chrome_path": "/bin/sh"}), "/bin/sh"
+        )
+
+    def test_main_reports_missing_chrome_before_browser_import(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/pdf_fetch.py"
+        request = json.dumps({
+            "source": "openalex",
+            "id": "W1",
+            "urls": ["https://publisher.test/paper.pdf"],
+            "target": "/tmp/paperlit-test-unused.pdf",
+        })
+        result = subprocess.run(
+            [sys.executable, str(script), request],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 5, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["code"], "chrome-unconfigured")
+        self.assertIn("按 5", payload["message"])
 
 
 if __name__ == "__main__":

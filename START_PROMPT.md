@@ -100,7 +100,7 @@
 
 - 共享浏览器层在 `scripts/browser_guard.py`，通用 PDF 适配器在 `scripts/pdf_fetch.py`；来源适配器只决定候选 URL 与允许范围，验证逻辑不散落到各来源。
 - `fetch-pdf` 与终端 `P` 写 catalog：默认不覆盖已有 PDF，`--force`/确认后另存，保留旧 PDF、报告与 MD 版本；相同字节不新增版本。
-- Cloudflare/登录验证使用可见 Chromium，人工完成后继续；无图形环境必须明确报错。会话仅存必要 cookie/状态到用户缓存，不存密码；测试不能访问真实库或真实出版社。
+- Cloudflare/登录验证使用设置页配置的真实 Chrome（Patchright 驱动），人工完成后继续；未配置/无效 Chrome 路径时失败并提示按 `5` 设置；无图形环境必须明确报错。真实 Chrome 使用限定来源/域名的独立 profile，不存密码；CNKI 继续使用内置 Chromium。设置与数据库分开，分 Nix 系统默认 `/etc/paperlit/config.toml` 和用户层 `$XDG_CONFIG_HOME/paperlit/config.toml`，TUI 只写用户层。测试不能访问真实库或真实出版社。
 
 ## 文献短备注
 

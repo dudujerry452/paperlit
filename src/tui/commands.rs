@@ -1,44 +1,26 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
-
 const PLACEHOLDERS: [&str; 3] = ["{path}", "{id}", "{title}"];
-const RESERVED: &str = "1234/?qjkhlgGopmrsfaRiIcbMUP ";
+const RESERVED: &str = "12345/?qjkhlgGopmrsfaRiIcbMUP ";
 
 fn default_open() -> Vec<String> {
     vec!["open".into(), "{path}".into()]
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub(super) struct Commands {
-    pub remote_source: Option<String>,
-    #[serde(default = "default_open")]
     pub pdf: Vec<String>,
-    #[serde(default = "default_open")]
     pub md: Vec<String>,
-    #[serde(default)]
-    pub custom: Vec<Custom>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Custom {
-    pub key: char,
-    pub label: String,
-    pub args: Vec<String>,
+    pub custom: Vec<crate::config::CustomEntry>,
 }
 
 impl Default for Commands {
     fn default() -> Self {
         Self {
-            remote_source: None,
             pdf: default_open(),
             md: default_open(),
             custom: Vec::new(),
@@ -48,17 +30,27 @@ impl Default for Commands {
 
 impl Commands {
     pub fn load() -> Result<Self> {
-        let path = crate::config::config_path()?;
-        let p = path.display();
-        let text = match fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e).with_context(|| format!("read {p}")),
-        };
-        let cmds: Self = toml::from_str(&text).with_context(|| format!("parse {p}"))?;
-        cmds.validate()
-            .with_context(|| format!("invalid config {p}"))?;
+        let mut cmds = Self::default();
+        for layer in [crate::config::system_layer()?, crate::config::user_layer()?]
+            .into_iter()
+            .flatten()
+        {
+            cmds.apply(layer.raw);
+        }
+        cmds.validate().context("invalid paperlit config.toml")?;
         Ok(cmds)
+    }
+
+    fn apply(&mut self, raw: crate::config::FileConfig) {
+        if let Some(pdf) = raw.pdf {
+            self.pdf = pdf;
+        }
+        if let Some(md) = raw.md {
+            self.md = md;
+        }
+        if let Some(custom) = raw.custom {
+            self.custom = custom;
+        }
     }
 
     fn validate(&self) -> Result<()> {
@@ -182,7 +174,10 @@ mod tests {
         assert!(prepare(&needs_path, None, "1", "t").is_err());
     }
     fn parse(s: &str) -> Commands {
-        toml::from_str(s).unwrap()
+        let raw: crate::config::FileConfig = toml::from_str(s).unwrap();
+        let mut cmds = Commands::default();
+        cmds.apply(raw);
+        cmds
     }
 
     #[test]
