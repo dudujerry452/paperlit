@@ -22,7 +22,27 @@
     {
       devShells = eachSystem (pkgs:
         let
+          # Patchright is a patched Playwright driver used only by the real
+          # Chrome PDF verifier. Keep the wheel pinned; it bundles its own
+          # Node driver, so system Chrome is still supplied by chrome_path.
+          patchright = pkgs.python3.pkgs.buildPythonPackage {
+            pname = "patchright";
+            version = "1.64.4";
+            format = "wheel";
+            src = pkgs.fetchurl {
+              url = "https://files.pythonhosted.org/packages/3f/66/7b5e5a2098dca0f10cfd5313c7bc6ecd95890661cdd1bd033a5186b2d42f/patchright-1.64.4-py3-none-manylinux1_x86_64.whl";
+              hash = "sha256-pYCu4W6J7yVSxn6POIu68bfTG0tRIRodS1hDArn+tp8=";
+            };
+            propagatedBuildInputs = with pkgs.python3.pkgs; [ pyee greenlet ];
+            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+            buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+            postInstall = ''
+              chmod +x "$out/${pkgs.python3.sitePackages}/patchright/driver/node"
+            '';
+            dontCheckRuntimeDeps = true;
+          };
           python = pkgs.python3.withPackages (ps: with ps; [
+            patchright
             pillow
             pdfminer-six
             magika
@@ -69,6 +89,7 @@
           };
           cnkiPython = pkgs.python3.withPackages (ps: [
             ps.beautifulsoup4 ps.requests ps.playwright ps.pdfminer-six
+            patchright
           ]);
         in {
           default = shell;
