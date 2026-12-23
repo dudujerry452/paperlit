@@ -37,7 +37,8 @@ impl Commands {
         {
             cmds.apply(layer.raw);
         }
-        cmds.validate().context("invalid paperlit config.toml")?;
+        cmds.validate()
+            .context("invalid paperlit commands (config.toml / settings.toml)")?;
         Ok(cmds)
     }
 

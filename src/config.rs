@@ -5,23 +5,27 @@ use std::{fs, io::Write};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 
-/// User-editable settings and commands.
-pub(crate) fn user_config_path() -> Result<PathBuf> {
+fn config_dir() -> Result<PathBuf> {
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(xdg).join("paperlit/config.toml"));
+        return Ok(PathBuf::from(xdg).join("paperlit"));
     }
     let home = env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .context("neither XDG_CONFIG_HOME nor HOME is set")?;
-    Ok(PathBuf::from(home).join(".config/paperlit/config.toml"))
+    Ok(PathBuf::from(home).join(".config/paperlit"))
 }
 
-/// Nix-managed defaults, read-only from paperlit's perspective.
-pub(crate) fn system_config_path() -> PathBuf {
-    env::var_os("PAPERLIT_SYSTEM_CONFIG")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/paperlit/config.toml"))
+/// Only this layer may be written by paperlit.
+fn user_config_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("settings.toml"))
+}
+
+/// Home Manager may supply a read-only symlink. Never write through it.
+fn system_config_path() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("PAPERLIT_SYSTEM_CONFIG").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    Ok(config_dir()?.join("config.toml"))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -72,7 +76,7 @@ pub(crate) fn user_layer() -> Result<Option<Layer>> {
 }
 
 pub(crate) fn system_layer() -> Result<Option<Layer>> {
-    read_layer(&system_config_path())
+    read_layer(&system_config_path()?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +156,7 @@ pub(crate) fn settings() -> Result<Settings> {
     let user_raw = user.as_ref().map(|layer| &layer.raw);
     let system_raw = system.as_ref().map(|layer| &layer.raw);
     let user_path = user_config_path()?;
-    let system_path = system_config_path();
+    let system_path = system_config_path()?;
 
     let remote_source = if let Some(value) = env::var("PAPERLIT_REMOTE_SOURCE")
         .ok()
@@ -404,7 +408,7 @@ fn save_user_value(key: &str, literal: String) -> Result<()> {
         bail!(
             "refusing to replace symlink {}; keep this file writable and let Nix manage {}",
             path.display(),
-            system_config_path().display()
+            system_config_path()?.display()
         );
     }
     let mut text = match fs::read_to_string(&path) {

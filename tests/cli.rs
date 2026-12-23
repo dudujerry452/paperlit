@@ -26,10 +26,7 @@ fn run_env(data: &Path, args: &[&str], extra: &[(&str, String)]) -> Output {
     cmd.args(args)
         .env("PAPERLIT_DATA", data)
         .env("XDG_CONFIG_HOME", data.with_extension("config"))
-        .env(
-            "PAPERLIT_SYSTEM_CONFIG",
-            data.with_extension("system-config.toml"),
-        )
+        .env_remove("PAPERLIT_SYSTEM_CONFIG")
         .env_remove("PAPERLIT_ROOT")
         .env_remove("PAPERLIT_MODEL_DIR")
         .env_remove("PAPERLIT_PDF2MD")
@@ -906,11 +903,49 @@ fn remote_bad_json_fails_with_exit_5() {
     assert!(!String::from_utf8_lossy(&out.stderr).trim().is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn home_manager_defaults_are_read_only_and_settings_override_them() {
+    use std::os::unix::fs::symlink;
+    let (tmp, _, data) = fixture();
+    let dir = data.with_extension("config").join("paperlit");
+    fs::create_dir_all(&dir).unwrap();
+    let hm = tmp.path().join("hm");
+    let defaults = "remote_source = 'pubmed'\n";
+    fs::write(&hm, defaults).unwrap();
+    let config = dir.join("config.toml");
+    let settings = dir.join("settings.toml");
+    symlink(&hm, &config).unwrap();
+    let server = fake_alphaxiv("ok");
+    let lookup = |env: &[(&str, String)]| {
+        json(&run_env(&data, &["remote", "query", "--json"], env))[0]["source"].clone()
+    };
+    assert_eq!(lookup(&server.env()), "pubmed");
+    assert!(!settings.exists());
+    run_ok(&data, &["remote", "--default", "openalex"]);
+    assert_eq!(lookup(&server.env()), "openalex");
+    let mut env = server.env();
+    env.push(("PAPERLIT_REMOTE_SOURCE", "keyword".into()));
+    assert_eq!(lookup(&env), "alphaxiv");
+    assert!(config.is_symlink());
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "remote_source = \"openalex\"\n"
+    );
+    fs::rename(&settings, dir.join("saved")).unwrap();
+    symlink(&hm, &settings).unwrap();
+    let out = run(&data, &["remote", "--default", "keyword"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refusing to replace symlink"));
+    assert!(settings.is_symlink());
+    assert_eq!(fs::read_to_string(hm).unwrap(), defaults);
+}
+
 #[test]
 fn remote_default_is_persistent_isolated_and_overridable() {
     let (tmp, _, data) = fixture();
     let server = fake_alphaxiv("ok");
-    let cfg = tmp.path().join("config/paperlit/config.toml");
+    let cfg = tmp.path().join("config/paperlit/settings.toml");
     fs::create_dir_all(cfg.parent().unwrap()).unwrap();
     let original = "# 检索偏好\npdf = ['open', '{path}']\n[[custom]]\nkey = 'x'\nlabel = 'app'\nargs = ['true']\n";
     fs::write(&cfg, original).unwrap();
@@ -1653,7 +1688,7 @@ fn fetch_pdf_refetches_existing_work_with_browser_and_force() {
     )
     .unwrap();
     fs::write(
-        layered_config.join("paperlit/config.toml"),
+        layered_config.join("paperlit/settings.toml"),
         format!(
             "chrome_path = {:?}\nbrowser_timeout = 42\n",
             fake_chrome.to_string_lossy()

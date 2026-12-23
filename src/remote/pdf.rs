@@ -138,7 +138,7 @@ fn browser_fetch(source: &str, id: &str, urls: &[String], target: &Path) -> Resu
     let Some(chrome_path) = chrome_path else {
         return Err(fail_pdf(
             "chrome-unconfigured",
-            "未设置 Chrome 路径，请按 5 打开设置页配置 Chrome 路径（或在用户 config.toml 设置 chrome_path）",
+            "未设置 Chrome 路径，请按 5 打开设置页配置 Chrome 路径（或在用户 settings.toml 设置 chrome_path）",
         ));
     };
     if let Err(reason) = crate::config::validate_chrome_path(&chrome_path) {

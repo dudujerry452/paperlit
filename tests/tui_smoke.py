@@ -48,12 +48,11 @@ class Fixture(BaseHTTPRequestHandler):
 def run(root, url):
     exe = Path(__file__).resolve().parents[1] / 'bin/paperlit'
     env = dict(os.environ, PAPERLIT_DATA=str(root), XDG_CONFIG_HOME=str(root),
-               PAPERLIT_SYSTEM_CONFIG=str(root/'system-config.toml'),
                PAPERLIT_CNKI_PYTHON=str(root/'cnki'),
                ALPHAXIV_WEB_URL=url, ALPHAXIV_API_URL=url, PAPERLIT_CURL='false',
                PAPERLIT_GRAB_DIR=str(root/'grab'), PATH=f'{root}:{os.environ["PATH"]}')
     env.pop('TMUX', None)
-    for key in ('PAPERLIT_CHROME_PATH', 'PAPERLIT_REMOTE_SOURCE',
+    for key in ('PAPERLIT_SYSTEM_CONFIG', 'PAPERLIT_CHROME_PATH', 'PAPERLIT_REMOTE_SOURCE',
                 'PAPERLIT_BROWSER_TIMEOUT', 'PAPERLIT_NO_BROWSER'):
         env.pop(key, None)
     helper = root/'convert.py'
@@ -70,10 +69,14 @@ def run(root, url):
             file.write_text('fixture')
             role = file.suffix[1:]
             db.execute("INSERT INTO files(file_id,work_id,role,path,sha256,bytes,added_at) VALUES (?, 'test1', ?, ?, 'fixture',7,1)", (role,role,str(file)))
-    cfg = root/'paperlit/config.toml'
+    cfg = root/'paperlit/settings.toml'
     cfg.parent.mkdir()
-    cfg.write_text('pdf=["xdg-open","{path}"]\n[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
-    (root/'system-config.toml').write_text('browser_timeout = 77\n')
+    defaults = root/'hm-defaults'
+    hm_text = ('browser_timeout = 77\npdf=["xdg-open","{path}"]\n'
+               '[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
+    defaults.write_text(hm_text)
+    hm = cfg.with_name('config.toml')
+    hm.symlink_to(defaults)
     sp.run([exe, 'remote', '--default', 'keyword,embedding'], env=env, check=True)
     (root/'open').write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$PAPERLIT_DATA/log"\n')
     (root/'open').chmod(0o755)
@@ -134,11 +137,13 @@ for _ in range(200):
         screen = expect('已保存设置 · 浏览器验证超时', 'DC', '42', 'Enter')
         assert '42 秒' in screen and '[用户]' in screen, screen
         cfg_text = cfg.read_text()
-        assert 'browser_timeout = 42' in cfg_text and '[[custom]]' in cfg_text, cfg_text
+        assert 'browser_timeout = 42' in cfg_text and '[[custom]]' not in cfg_text, cfg_text
         expect('已保存设置 · 弹出浏览器验证：关闭', 'j', 'j', 'j', 'Enter')
         assert 'allow_browser = false' in cfg.read_text()
         expect('已保存设置 · 弹出浏览器验证：允许', 'Enter')
         assert 'allow_browser = true' in cfg.read_text()
+        assert hm.is_symlink() and hm.read_text() == hm_text
+        assert 'remote_source = "keyword,embedding"' in cfg.read_text()
         expect('Sample Paper', 'Escape')
         # A short remark is work metadata, not a note attachment or a search snippet.
         expect('文献备注 · test1', 'b')

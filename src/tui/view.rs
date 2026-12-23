@@ -377,7 +377,7 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
                 text.push(Line::from("未设置：需要真实 Chrome 的 PDF 拉取会失败").yellow());
             }
             text.push(Line::from(
-                "用于 Cloudflare 等需要真实 Chrome 的 PDF 拉取；留空可回退到系统默认。",
+                "用于 Cloudflare 等需要真实 Chrome 的 PDF 拉取；留空可回退到 Nix 默认。",
             ));
         }
         SettingKey::BrowserTimeout => {
@@ -412,7 +412,7 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
         app.settings.user_path.display()
     )));
     text.push(Line::from(format!(
-        "系统默认: {}",
+        "Nix 默认: {}",
         app.settings.system_path.display()
     )));
     text.push(Line::from(format!(

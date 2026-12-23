@@ -1233,7 +1233,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
                 app.status = match exit {
                     Ok(s) if s.success() => format!("已执行 {name}"),
                     Ok(s) => format!("错误 · {name}: {s}"),
-                    Err(e) => format!("错误 · {name}: {e} · 检查 paperlit/config.toml"),
+                    Err(e) => format!("错误 · {name}: {e} · 检查 config.toml 和 settings.toml"),
                 };
             }
         }
