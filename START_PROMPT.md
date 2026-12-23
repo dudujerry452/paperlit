@@ -112,4 +112,4 @@
 
 - 官方字段附件只有三个：PDF pull（远端 PDF）、Markdown pull（远端 Markdown 报告）、Markdown generation（PDF 生成的 MD）。删除只删 catalog 关联，磁盘文件和其他元数据保留；可在 `4 附件` 面板选缺失槽按 `Enter` 重建，或使用 `fetch-pdf`/`fetch-md`/`regen-md`。
 - Markdown generation 需要 PDF；若当前没有可用 PDF，`regen-md`/`M` 先自动拉取 PDF 再生成，失败不得伪造 MD。
-- 其他附件是用户导入附件：`4 附件` 面板局部 `n` 添加本机路径、`e` 替换、`d` 后 `y` 删除、`Enter` 打开；只登记路径，不改写/删除原文件，删除后不自动重建。官方附件不可用 `e` 替换，可直接拉取或生成。附件面板局部键优先于自定义命令；分组 `n/e/d` 仍仅在左栏生效。
+- 其他附件是用户导入附件：`4 附件` 面板局部 `n` 添加本机路径、`e` 替换、`d` 后 `y` 删除、`Enter` 打开；添加和替换均复制到 `$PAPERLIT_DATA/attachments/<work_id>/import-*/` 再登记副本，失败回滚。保留原件与旧副本，删除只解除关联，不自动重建。`link --file` 和 `ingest` 不迁移。官方附件不可用 `e` 替换，可直接拉取或生成。附件面板局部键优先于自定义命令；分组 `n/e/d` 仍仅在左栏生效。

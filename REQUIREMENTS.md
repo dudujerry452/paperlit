@@ -156,10 +156,10 @@
 
 ### FR-ATTACH：附件与官方字段
 
-- **FR-ATTACH-1** 附件分两类：paperlit 官方字段附件与用户导入附件。官方字段有三个：**PDF pull**（远端拉取的 PDF，位于数据目录 `remote/`）、**Markdown pull**（远端拉取的 Markdown 报告，`role=remote-report`）、**Markdown generation**（由 PDF 生成或重新生成的 Markdown，`role=md` 且 `text_quality=regenerated` 或位于数据目录 `text/` 下）。用户导入附件保留原路径，按扩展名登记为 `pdf`/`md`/`figure`/`note`，不进入这些托管目录。
+- **FR-ATTACH-1** 附件分两类：paperlit 官方字段附件与用户导入附件。官方字段有三个：**PDF pull**（远端拉取的 PDF，位于数据目录 `remote/`）、**Markdown pull**（远端拉取的 Markdown 报告，`role=remote-report`）、**Markdown generation**（由 PDF 生成或重新生成的 Markdown，`role=md` 且 `text_quality=regenerated` 或位于数据目录 `text/` 下）。面板导入的副本在 `attachments/` 下，按扩展名登记为 `pdf`/`md`/`figure`/`note`；已有外部路径关联保留用户附件分类。
 - **FR-ATTACH-2** 三个官方字段可删除后重建：PDF pull 用 `fetch-pdf`/TUI `P` 或附件面板缺失占位 Enter；Markdown pull 用 `fetch-md <work_id>`/附件面板 `D` 或缺失占位 Enter；已有报告时 `D` 后需按 `y`，内容变化保留旧文件；Markdown generation 用 `regen-md`/TUI `M` 或附件面板缺失占位 Enter。删除附件只解除 catalog 关联，不删除磁盘文件、其他附件、分组、星标、短备注或文献 ID；重建复用原 work，不新建文献。
 - **FR-ATTACH-3** Markdown generation 启动时必须已有可用 PDF；若 `pdf` 缺失则先自动执行 PDF 拉取流程，再转换并切换。拉取失败或转换后正文不足时不生成假 Markdown。
-- **FR-ATTACH-4** 用户导入附件可添加、替换、删除；添加/替换只登记本机已有文件路径，不复制、不改写原文件；删除只解除关联，不删除磁盘文件，也不自动重建。官方字段附件不能手动替换路径，须用对应拉取或生成流程更新。
+- **FR-ATTACH-4** 用户导入附件可添加、替换、删除；面板添加/替换将所选文件独立复制到 `$PAPERLIT_DATA/attachments/<work_id>/import-<随机标识>/`，保留原文件名，同名不覆盖；以副本计算哈希、大小并登记其路径，读写均针对副本。复制或登记失败时不改变旧关联、不留半成品。替换保留旧文件；删除只解除关联，不删除原件或副本，也不自动重建。不改变 `link --file` 和 `ingest` 的路径语义。官方字段附件不能手动替换路径，须用对应拉取或生成流程更新。
 - **FR-ATTACH-5** 附件面板始终显示三个官方槽位（缺失时显示缺失占位）和用户附件；局部快捷键 `n` 添加用户附件、`e` 替换选中用户附件、`d` 后按 `y` 确认删除选中附件、`Enter` 打开已有附件或重建选中的缺失官方槽位。附件面板的局部键优先于自定义命令；离开附件面板后其他面板的 `n/e/d` 与自定义命令保持原语义。
 
 ### FR-PROV：来源与资产状态
@@ -472,6 +472,7 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
     md/
     notes/
     inbox/
+  attachments/<work_id>/import-<随机标识>/  # 面板导入的用户附件副本
   text/                        # 生成的 Markdown
   remote/<source>/<id>.md
   cache/

@@ -61,6 +61,7 @@ cargo fmt --check
 | catalog + FTS + chunks | `$PAPERLIT_DATA/catalog.db` |
 | 默认数据目录 | `$XDG_DATA_HOME/paperlit`，否则 `~/.local/share/paperlit` |
 | 派生 Markdown | `$PAPERLIT_DATA/text/<work_id>/*.md` |
+| 附件面板导入的副本 | `$PAPERLIT_DATA/attachments/<work_id>/import-<随机标识>/<原文件名>` |
 | 默认语料根 | `$PAPERLIT_ROOT`，否则数据目录下的 `library/`（默认 `~/.local/share/paperlit/library/`） |
 | 模型 | `~/shared/paperlit/models/multilingual-e5-base/2026-11-25/` |
 | 模型覆盖 | `PAPERLIT_MODEL_DIR` 或 `--model-dir` |
@@ -115,7 +116,9 @@ cargo fmt --check
 
 官方字段删除后只解除 catalog 关联，磁盘文件保留，并显示为“缺失”占位；选中缺失槽位按 `Enter` 可重建：PDF pull 走拉取 PDF，Markdown pull 用 `fetch-md` 重新获取远端报告，Markdown generation 需要 PDF，若当前没有可用 PDF 会自动先拉取 PDF，再生成并切换。重建保持原文献 ID、来源、分组、星标和备注，不新建文献。
 
-其余附件是用户导入：在附件面板按 `n` 输入本机已有文件路径添加，按 `e` 把选中的用户附件替换为另一个本机路径，按 `d` 后按 `y` 删除；只登记或解除关联，不复制、不改写、不删除磁盘原文件。用户附件删除后不会自动重建。官方字段不能用 `e` 替换，可直接重新拉取或生成。`4 附件` 面板里的 `n/e/d` 是局部键，优先于自定义命令；离开附件面板后自定义快捷键保持原语义。
+在 `4 附件` 按 `n` 添加或 `e` 替换用户附件，输入本机文件路径后按 Enter。paperlit 将文件复制到 `attachments/<work_id>/` 下的独立子目录，保留文件名，同名文件互不覆盖。之后打开和编辑的是副本，移动或删除原件不影响副本。替换失败时原关联不变。每次只复制所选文件，不会连带复制 Markdown 引用的图片目录。
+
+按 `d` 后按 `y` 只解除关联，替换或解除关联都不会删除旧副本或原件，也不会自动重建用户附件。旧的路径关联、`link --file` 和 `ingest` 仍按原位置读取，不自动搬迁。官方字段不能用 `e` 替换，可直接重新拉取或生成。`4 附件` 面板里的 `n/e/d` 是局部键，优先于自定义命令；离开附件面板后自定义快捷键保持原语义。
 
 按 `P` 拉取 PDF 时先尝试普通 HTTP；遇到 Cloudflare 人机验证或登录墙会使用**真实 Chrome**（Patchright 驱动 + 设置页配置的 Chrome 路径）弹出可见窗口等待手动完成，完成后自动继续。使用前会检查 Chrome 路径是否存在且可执行；未设置或无效时拉取失败，并在状态栏提示按 `5` 打开设置页配置。无图形桌面会明确报错。缺少 PDF 时详情显示失败类别（无开放 PDF、需要人机验证、需要登录、未配置 Chrome 路径、网络失败等），可用 `paperlit fetch-pdf <work_id>` 重试。
 

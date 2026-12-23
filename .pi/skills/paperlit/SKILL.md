@@ -166,7 +166,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`，也不要自动 `fetch-pdf`。
 - 用户明确要求重新拉取某篇已有文献的 PDF、但不新建文献时用 `"$PL" fetch-pdf <work_id>`（TUI 大写 `P`）。已有 PDF 需用户确认后加 `--force`；新 PDF 另存，旧 PDF、报告和版本保留。下载先走普通 HTTP，遇到 Cloudflare 或登录墙会使用设置页配置的真实 Chrome（Patchright 驱动）弹出可见窗口，需用户在窗口中手工验证；`--no-browser`、`PAPERLIT_NO_BROWSER=1` 或设置 `allow_browser = false` 可禁用。未配置或无效的真实 Chrome 路径会失败并提示按 `5` 打开设置页，不得静默改用内置 Chromium。无图形环境会报错，不能当作成功。TUI 详情会显示缺少 PDF 的失败类别；语义索引不会自动重建。
 - 附件分官方字段附件和用户导入附件。官方字段为 PDF pull（远端 PDF）、Markdown pull（远端 Markdown 报告）和 Markdown generation（由 PDF 生成的 MD）；删除只解除 catalog 关联，磁盘文件保留，可在附件面板按 Enter 重建。PDF pull 用 `fetch-pdf`/TUI `P`，Markdown pull 用 `fetch-md <work_id>`/TUI `4` → `D`（已有远端报告需 `y` 确认）或缺失占位 Enter，Markdown generation 用 `regen-md`/TUI `M`；没有可用 PDF 时 `regen-md`/`M` 会自动先拉取 PDF 再生成。用户导入附件删除后不会自动重建，也不要擅自修改官方附件；官方附件请用拉取或生成流程更新。
-- TUI 的 `2/3` 处理星标、备注、分组和缓存入库，`2–4` 用 `p/m` 打开 PDF/MD。`4 附件` 面板有局部快捷键：`P/D` 拉 PDF/远端 Markdown，`M/U` 生成/恢复，`o` 只打开，`v` 用 Vim（Home Manager 默认），`n` 添加用户附件、`e` 替换选中用户附件、`d` 后按 `y` 删除、`Enter` 打开或重建选中的缺失官方槽位；这些键在该面板优先于自定义命令，离开附件面板后保持原语义。
+- TUI 的 `2/3` 处理星标、备注、分组和缓存入库，`2–4` 用 `p/m` 打开 PDF/MD。`4 附件` 面板有局部快捷键：`P/D` 拉 PDF/远端 Markdown，`M/U` 生成/恢复，`o` 只打开，`v` 用 Vim（Home Manager 默认），`n` 添加、`e` 替换用户附件（将文件复制到 `$PAPERLIT_DATA/attachments/<work_id>/import-*/`，打开和编辑的是副本，原件不改；`link --file` 和 `ingest` 仍按原路径登记）、`d` 后按 `y` 只解除关联并保留文件、`Enter` 打开或重建选中的缺失官方槽位；这些键在该面板优先于自定义命令，离开附件面板后保持原语义。
 
 ## 6. 输出契约
 
