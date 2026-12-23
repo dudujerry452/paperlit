@@ -1646,19 +1646,48 @@ pub fn refetch_markdown_pull(cfg: &Config, work_id: &str) -> Result<Work> {
     let abstract_only = report_is_abstract_only(result.report.as_deref().unwrap_or(""));
     let content = render_report(&result);
     let path = report_path(cfg, &source, &remote_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    // Rebuilding an official slot intentionally refreshes the report even when
-    // the previous file was kept on disk after the catalog row was deleted.
-    let tmp = path.with_extension(format!("md.tmp-{}", std::process::id()));
-    fs::write(&tmp, content.as_bytes())?;
-    if let Err(err) = fs::rename(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err).with_context(|| format!("replacing {}", path.display()));
-    }
+    let dir = path.parent().context("缺少报告目录")?;
+    fs::create_dir_all(dir)?;
     let ts = now();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // The canonical filename can outlive its catalog row. Never take over a
+    // different attachment, even if two remote IDs map to the same safe_id.
+    let conflict: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE
+            (path=?1 AND (work_id<>?2 OR role<>'remote-report')) OR
+            (work_id=?2 AND role='remote-report' AND path<>?1))",
+        params![path.to_string_lossy(), work_id],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(!conflict && !path.is_symlink(), "远端报告路径冲突，未替换");
+    // Keep the stable path used by Markdown undo, but retain different bytes
+    // in a separate file. Do not add a second live report or a generated MD.
+    let mut backup = None;
+    if path.try_exists()? {
+        if fs::read(&path)? != content.as_bytes() {
+            use std::io::Write;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(content.as_bytes())?;
+            tmp.as_file().sync_all()?;
+            let archive = tempfile::Builder::new()
+                .prefix("previous-")
+                .tempdir_in(dir)?;
+            let old = archive
+                .path()
+                .join(path.file_name().context("缺少报告文件名")?);
+            fs::hard_link(&path, &old)?;
+            let _ = archive.keep();
+            backup = Some(old);
+            tmp.persist(&path)?;
+        }
+    } else {
+        write_atomic(&path, content.as_bytes())?;
+    }
+    let (hash, _) = sha256_file(&path)?;
+    tx.execute(
+        "DELETE FROM chunks WHERE file_id IN (SELECT file_id FROM files WHERE path=?1 AND sha256<>?2)",
+        params![path.to_string_lossy(), hash],
+    )?;
     insert_file(
         &tx,
         work_id,
@@ -1679,6 +1708,7 @@ pub fn refetch_markdown_pull(cfg: &Config, work_id: &str) -> Result<Work> {
             "source": source,
             "id": remote_id,
             "path": path,
+            "previous": backup,
         }),
     )?;
     tx.commit()?;

@@ -1390,6 +1390,19 @@ fn fetch_md_rebuilds_official_markdown_pull() {
         )
         .unwrap();
     assert_eq!(events, 1);
+
+    fs::write(&report_path, "previous report").unwrap();
+    let refreshed = run_env(&data, &["fetch-md", &work_id, "--json"], &server.env());
+    assert!(refreshed.status.success());
+    let backup: String = db.query_row(
+        "SELECT json_extract(detail_json, '$.previous') FROM events WHERE action='fetch-md-pull' AND json_extract(detail_json, '$.previous') IS NOT NULL",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(fs::read_to_string(backup).unwrap(), "previous report");
+    assert!(fs::read_to_string(&report_path)
+        .unwrap()
+        .contains("Remote FGF Paper"));
+    assert_eq!(json(&refreshed)["files"].as_array().unwrap().len(), 1);
 }
 
 #[test]
