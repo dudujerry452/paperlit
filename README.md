@@ -13,7 +13,7 @@
 从 [GitHub Releases](https://github.com/dudujerry452/paperlit/releases) 下载同版本的 `paperlit-v<版本>-x86_64-unknown-linux-gnu.tar.gz` 和 `.sha256`，在下载目录执行：
 
 ```sh
-name=paperlit-v0.5.0-x86_64-unknown-linux-gnu
+name=paperlit-v0.6.0-x86_64-unknown-linux-gnu
 sha256sum -c "$name.tar.gz.sha256"
 tar -xzf "$name.tar.gz"
 "$name/bin/paperlit" --version
