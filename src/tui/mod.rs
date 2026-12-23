@@ -5,6 +5,7 @@ mod data;
 mod view;
 
 use crate::{
+    attachments::AttachmentKind,
     config::{self, Config, Settings},
     groups::{self, GroupSummary},
     remote,
@@ -89,6 +90,7 @@ enum Overlay {
     DeleteGroup(usize),
     Remark(String, usize),
     ConfirmPdf(String),
+    ConfirmReport(String),
     Setting(SettingKey, String, usize),
     AttachPath(String, usize),
     ReplacePath(String, String, String, usize),
@@ -363,6 +365,14 @@ impl App {
                 }
                 if self.current().is_some_and(|row| row.id == id) {
                     self.select(self.selected)?;
+                    self.file = self
+                        .current()
+                        .and_then(|r| {
+                            r.files
+                                .iter()
+                                .position(|s| s.kind == AttachmentKind::MdPull)
+                        })
+                        .unwrap_or(0);
                 }
                 self.status = format!("已重新拉取 Markdown pull · {id}");
             }
@@ -413,9 +423,6 @@ impl App {
                     self.rows[i] = *row;
                     if self.selected == i {
                         self.select(i)?;
-                        if cached && self.rows[i].files.iter().any(|slot| slot.file.is_some()) {
-                            self.focus = Panel::Files;
-                        }
                     }
                 }
             }
@@ -451,6 +458,14 @@ impl App {
             let reply: std::result::Result<remote::PdfFetchReport, (i32, String)> =
                 serde_json::from_slice(&output.stdout).context("PDF 拉取进程返回无效结果")?;
             Ok(Done::Pdf(id, reply.map_err(|(_, message)| message)))
+        })
+    }
+
+    fn start_fetch_report(&mut self, id: String) -> Result<()> {
+        let cfg = self.cfg.clone();
+        self.start(JobKind::MarkdownPull, move |_| {
+            let work = remote::refetch_markdown_pull(&cfg, &id)?;
+            Ok(Done::MarkdownPull(work.work_id))
         })
     }
 
@@ -509,7 +524,13 @@ impl App {
             'm' => row
                 .files
                 .iter()
-                .find(|slot| slot.file.as_ref().is_some_and(|file| file.role != "pdf")),
+                .filter_map(|slot| Some((slot, slot.file.as_ref()?)))
+                .filter(|(_, file)| {
+                    matches!(file.role.as_str(), "md" | "remote-report" | "note")
+                        && file.path.is_file()
+                })
+                .min_by_key(|(_, file)| (file.role == "note", crate::read::priority(file)))
+                .map(|(slot, _)| slot),
             _ => row.files.get(self.file),
         };
         let file = slot.and_then(|slot| slot.file.as_ref());
@@ -635,8 +656,7 @@ impl App {
         Ok(())
     }
 
-    fn rebuild_attachment(&mut self, kind: crate::attachments::AttachmentKind) -> Result<()> {
-        use crate::attachments::AttachmentKind;
+    fn rebuild_attachment(&mut self, kind: AttachmentKind) -> Result<()> {
         match kind {
             AttachmentKind::PdfPull => {
                 ensure!(self.job.is_none(), "任务进行中");
@@ -644,13 +664,8 @@ impl App {
                 self.start_fetch_pdf(id, false)
             }
             AttachmentKind::MdPull => {
-                ensure!(self.job.is_none(), "任务进行中");
                 let id = self.current().context("请先选择一篇文献")?.id.clone();
-                let cfg = self.cfg.clone();
-                self.start(JobKind::MarkdownPull, move |_| {
-                    let work = remote::refetch_markdown_pull(&cfg, &id)?;
-                    Ok(Done::MarkdownPull(work.work_id))
-                })
+                self.start_fetch_report(id)
             }
             AttachmentKind::MdGenerated => self.markdown(Change::Regenerate),
             AttachmentKind::User => anyhow::bail!("用户附件缺失，请按 n 重新添加"),
@@ -957,6 +972,12 @@ impl App {
                 }
                 return Ok(());
             }
+            Overlay::ConfirmReport(id) => {
+                if key == Key::Char('y') {
+                    return self.start_fetch_report(id);
+                }
+                return Ok(());
+            }
             Overlay::ConfirmPdf(id) => {
                 if key == Key::Char('y') {
                     return self.start_fetch_pdf(id, true);
@@ -1046,6 +1067,9 @@ impl App {
             }
             return Ok(Action::Stay);
         }
+        let work_panel = matches!(self.focus, Panel::Papers | Panel::Details);
+        let files = self.focus == Panel::Files;
+        let location = self.current().map(|row| row.location);
         let p = self.focus as usize;
         match key {
             Key::Char('q') => return Ok(Action::Quit),
@@ -1091,10 +1115,13 @@ impl App {
             Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Library => {
                 self.group_dialog(c)?
             }
-            Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Files => {
-                self.attachment_dialog(c)?
+            Key::Char('n' | 'e' | 'd' | 'P' | 'D' | 'M' | 'U' | 'v')
+                if files && location == Some(Location::Remote) =>
+            {
+                self.status = "请在 2 文献或 3 详情按 g 缓存或 i 入库".into();
             }
-            Key::Char('a') => {
+            Key::Char(c @ ('n' | 'e' | 'd')) if files => self.attachment_dialog(c)?,
+            Key::Char('a') if work_panel => {
                 ensure!(self.job.is_none(), "任务进行中");
                 ensure!(
                     self.current()
@@ -1105,11 +1132,20 @@ impl App {
                 self.overlay = Some(Overlay::Membership(0));
             }
             Key::Char('R') => self.refresh()?,
-            Key::Char('g') => self.save(Save::Cache)?,
-            Key::Char('i') => self.save(Save::Local)?,
-            Key::Char('I') => self.save(Save::LocalFavorite)?,
-            Key::Char('c') => self.toggle_favorite()?,
-            Key::Char('b') => {
+            Key::Char('g') if work_panel && location == Some(Location::Remote) => {
+                self.save(Save::Cache)?
+            }
+            Key::Char(c @ ('i' | 'I'))
+                if work_panel && matches!(location, Some(Location::Remote | Location::Cache)) =>
+            {
+                self.save(if c == 'i' {
+                    Save::Local
+                } else {
+                    Save::LocalFavorite
+                })?;
+            }
+            Key::Char('c') if work_panel => self.toggle_favorite()?,
+            Key::Char('b') if work_panel => {
                 ensure!(self.job.is_none(), "任务进行中");
                 let row = self.current().context("请先选择一篇文献")?;
                 ensure!(
@@ -1118,13 +1154,22 @@ impl App {
                 );
                 self.overlay = Some(Overlay::Remark(row.remark.clone(), row.remark.len()));
             }
-            Key::Char('P') => {
+            Key::Char('D') if files => {
                 ensure!(self.job.is_none(), "任务进行中");
                 let row = self.current().context("请先选择一篇文献")?;
-                ensure!(
-                    row.location != Location::Remote,
-                    "请先按 g 缓存或按 i 入库，再拉取 PDF"
-                );
+                let id = row.id.clone();
+                if row.files.iter().any(|slot| {
+                    slot.kind == AttachmentKind::MdPull
+                        && slot.file.as_ref().is_some_and(|f| f.path.is_file())
+                }) {
+                    self.overlay = Some(Overlay::ConfirmReport(id));
+                } else {
+                    self.start_fetch_report(id)?;
+                }
+            }
+            Key::Char('P') if files => {
+                ensure!(self.job.is_none(), "任务进行中");
+                let row = self.current().context("请先选择一篇文献")?;
                 let id = row.id.clone();
                 if row.has_pdf() {
                     self.overlay = Some(Overlay::ConfirmPdf(id));
@@ -1132,8 +1177,8 @@ impl App {
                     self.start_fetch_pdf(id, false)?;
                 }
             }
-            Key::Char('M') => self.markdown(Change::Regenerate)?,
-            Key::Char('U') => self.markdown(Change::Restore)?,
+            Key::Char('M') if files => self.markdown(Change::Regenerate)?,
+            Key::Char('U') if files => self.markdown(Change::Restore)?,
             Key::Esc => {
                 if self.job.as_ref().is_some_and(|j| j.kind == JobKind::Search) {
                     self.job = None;
@@ -1150,9 +1195,10 @@ impl App {
                 }
                 self.focus = Panel::Papers;
             }
+            Key::Char(c @ ('p' | 'm')) if work_panel || files => return self.command(c),
+            Key::Char('o') if files => return self.command('o'),
             Key::Char(c)
-                if matches!(c, 'o' | 'p' | 'm')
-                    || self.commands.custom.iter().any(|cmd| cmd.key == c) =>
+                if (files || c != 'v') && self.commands.custom.iter().any(|cmd| cmd.key == c) =>
             {
                 return self.command(c)
             }

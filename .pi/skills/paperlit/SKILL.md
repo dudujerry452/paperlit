@@ -140,7 +140,7 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 每个组有 `name` 和 `description`；一个 work 可属于多个组。
 - 分组不改变 `status`/`origin`，不影响 `find`/`search`/`read` 的排序或过滤，也不触发 promote/curate。
 - `group rm` 只删组和成员关系，不删 work；不修改 `~/papers`。
-- 支持分组管理的 TUI 在左栏按 `n` 新建、`e` 编辑、`d` 后 `y` 确认删除，`a` 调整成员。最后一个组被删后，本地文献进入“# 未分组”；其他分组和远端缓存状态保留。
+- 支持分组管理的 TUI 在左栏按 `n` 新建、`e` 编辑、`d` 后 `y` 确认删除，在 `2/3` 按 `a` 调整成员。最后一个组被删后，本地文献进入“# 未分组”；其他分组和远端缓存状态保留。
 
 ## 5. promote/curate 只能由用户显式要求
 
@@ -165,8 +165,8 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 - 终端界面的“精选文献”仅指手动星标，不代表 `curated`。终端界面按 `g` 存远端缓存（不同于命令行 `grab`），`i` 将远端结果或缓存正式入库，`I` 入库并加星，`c` 切换星标。“# 未分组”是无分组的本地文献视图。加星不改变默认检索范围，不能据此自动执行 curate。
 - 未经用户要求，不要运行 `ingest`、`reindex`、`promote`、`curate`，也不要自动 `fetch-pdf`。
 - 用户明确要求重新拉取某篇已有文献的 PDF、但不新建文献时用 `"$PL" fetch-pdf <work_id>`（TUI 大写 `P`）。已有 PDF 需用户确认后加 `--force`；新 PDF 另存，旧 PDF、报告和版本保留。下载先走普通 HTTP，遇到 Cloudflare 或登录墙会使用设置页配置的真实 Chrome（Patchright 驱动）弹出可见窗口，需用户在窗口中手工验证；`--no-browser`、`PAPERLIT_NO_BROWSER=1` 或设置 `allow_browser = false` 可禁用。未配置或无效的真实 Chrome 路径会失败并提示按 `5` 打开设置页，不得静默改用内置 Chromium。无图形环境会报错，不能当作成功。TUI 详情会显示缺少 PDF 的失败类别；语义索引不会自动重建。
-- 附件分官方字段附件和用户导入附件。官方字段为 PDF pull（远端 PDF）、Markdown pull（远端 Markdown 报告）和 Markdown generation（由 PDF 生成的 MD）；删除只解除 catalog 关联，磁盘文件保留，可在附件面板按 Enter 重建。PDF pull 用 `fetch-pdf`/TUI `P`，Markdown pull 用 `fetch-md <work_id>`/TUI `4` 面板缺失占位 Enter，Markdown generation 用 `regen-md`/TUI `M`；没有可用 PDF 时 `regen-md`/`M` 会自动先拉取 PDF 再生成。用户导入附件删除后不会自动重建，也不要擅自修改官方附件；官方附件只能删除后重建。
-- TUI 的 `4 附件` 面板有局部快捷键：`n` 添加用户附件、`e` 替换选中用户附件、`d` 后按 `y` 删除、`Enter` 打开或重建选中的缺失官方槽位；这些键在该面板优先于自定义命令，离开附件面板后保持原语义。
+- 附件分官方字段附件和用户导入附件。官方字段为 PDF pull（远端 PDF）、Markdown pull（远端 Markdown 报告）和 Markdown generation（由 PDF 生成的 MD）；删除只解除 catalog 关联，磁盘文件保留，可在附件面板按 Enter 重建。PDF pull 用 `fetch-pdf`/TUI `P`，Markdown pull 用 `fetch-md <work_id>`/TUI `4` → `D`（已有远端报告需 `y` 确认）或缺失占位 Enter，Markdown generation 用 `regen-md`/TUI `M`；没有可用 PDF 时 `regen-md`/`M` 会自动先拉取 PDF 再生成。用户导入附件删除后不会自动重建，也不要擅自修改官方附件；官方附件请用拉取或生成流程更新。
+- TUI 的 `2/3` 处理星标、备注、分组和缓存入库，`2–4` 用 `p/m` 打开 PDF/MD。`4 附件` 面板有局部快捷键：`P/D` 拉 PDF/远端 Markdown，`M/U` 生成/恢复，`o` 只打开，`v` 用 Vim（Home Manager 默认），`n` 添加用户附件、`e` 替换选中用户附件、`d` 后按 `y` 删除、`Enter` 打开或重建选中的缺失官方槽位；这些键在该面板优先于自定义命令，离开附件面板后保持原语义。
 
 ## 6. 输出契约
 
@@ -204,6 +204,6 @@ nix develop "$HOME/paperlit" --command "$PL" search "<自然语言问题>" --jso
 
 ## 8. 手动切换 PDF 正文版本与重新拉取
 
-仅用户明确要求时执行 `regen-md <work_id> --json`（TUI 大写 M）或 `restore-md <work_id> --json`（大写 U）。前者用已有 PDF 生成并切换新版；当前没有可用 PDF 时会自动先按 `fetch-pdf` 流程拉取 PDF 再生成。后者逐版恢复；两者都写入 catalog，不用于只读预览。原附件保留，用 `read <work_id> --path` 查当前路径。公式能排版不等于内容正确。切换不会自动重建语义索引，不擅自执行 reindex。用户明确要求重建 Markdown pull 时用 `fetch-md <work_id> --json`，只刷新远端报告，不新建文献、不拉取 PDF。
+仅用户明确要求时执行 `regen-md <work_id> --json`（TUI `4` → `M`）或 `restore-md <work_id> --json`（`4` → `U`）。前者用已有 PDF 生成并切换新版；当前没有可用 PDF 时会自动先按 `fetch-pdf` 流程拉取 PDF 再生成。后者逐版恢复；两者都写入 catalog，不用于只读预览。原附件保留，用 `read <work_id> --path` 查当前路径。公式能排版不等于内容正确。切换不会自动重建语义索引，不擅自执行 reindex。用户明确要求重建 Markdown pull 时用 `fetch-md <work_id> --json`，只刷新远端报告，不新建文献、不拉取 PDF。
 
-用户要求为已有文献补拉或重拉 PDF 且不新建文献时，执行 `fetch-pdf <work_id> [--force] [--no-browser] [--json]`（TUI 大写 `P`）。默认只处理缺 PDF 的文献；已有 PDF 必须经用户确认后再加 `--force` 或 TUI 按 `P` 后按 `y`。命令会复用共享真实 Chrome 适配器，在遇到 Cloudflare 人机验证或登录墙时弹出可见窗口等待用户手工完成；使用前要求 `chrome_path` 存在且可执行，未设置时失败并提示按 `5` 打开设置页（TUI 设置页可改 `chrome_path`、`browser_timeout`、`remote_source`、`grab_dir`、`allow_browser`）。不保存密码；真实 Chrome 使用限定来源/域名的独立 profile，CNKI 另用内置 Chromium 与限定域会话。没有图形环境（例如未配置 WSLg 的 WSL）会明确报错。全局设置与数据库分开：系统默认 `/etc/paperlit/config.toml`（Nix 管理只读），用户文件 `$XDG_CONFIG_HOME/paperlit/config.toml`，环境变量优先；TUI 只写用户文件。失败原因记录在 `meta` 的 `pdf-status:<work_id>` 并显示在 TUI 详情，成功后清除。
+用户要求为已有文献补拉或重拉 PDF 且不新建文献时，执行 `fetch-pdf <work_id> [--force] [--no-browser] [--json]`（TUI 大写 `P`）。默认只处理缺 PDF 的文献；已有 PDF 必须经用户确认后再加 `--force` 或 TUI 按 `P` 后按 `y`。命令会复用共享真实 Chrome 适配器，在遇到 Cloudflare 人机验证或登录墙时弹出可见窗口等待用户手工完成；使用前要求 `chrome_path` 存在且可执行，未设置时失败并提示按 `5` 打开设置页（TUI 设置页可改 `chrome_path`、`browser_timeout`、`remote_source`、`grab_dir`、`allow_browser`）。不保存密码；真实 Chrome 使用限定来源/域名的独立 profile，CNKI 另用内置 Chromium 与限定域会话。没有图形环境（例如未配置 WSLg 的 WSL）会明确报错。全局设置与数据库分开：Home Manager 管理只读 `$XDG_CONFIG_HOME/paperlit/config.toml`，同目录 `settings.toml` 覆盖默认值，环境变量优先；TUI 和 `remote --default` 只写 `settings.toml`。失败原因记录在 `meta` 的 `pdf-status:<work_id>` 并显示在 TUI 详情，成功后清除。

@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 const PLACEHOLDERS: [&str; 3] = ["{path}", "{id}", "{title}"];
-const RESERVED: &str = "12345/?qjkhlgGopmrsfaRiIcbMUP ";
+const RESERVED: &str = "12345/?qjkhlgGopmrsfaRiIcbMUPD ";
 
 fn default_open() -> Vec<String> {
     vec!["open".into(), "{path}".into()]

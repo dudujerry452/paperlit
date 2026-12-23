@@ -67,28 +67,31 @@ fn overlay(f: &mut Frame, app: &mut App) {
     match &mut app.overlay {
         Some(Overlay::Help(scroll)) => {
             let mut lines = vec![
-                Line::from("导航").cyan().bold(),
-                "1–4 / Tab / h l  切换面板 · ↑↓ / j k  移动 · PgUp/Dn  翻页".into(),
-                "Enter  选文献库 / 查看附件 / 打开附件 · R  刷新文献库".into(),
-                "Esc  返回或取消查询 · q  退出 · ?  帮助".into(),
-                Line::from("检索").cyan().bold(),
-                "f 或 /  本地精确 · s  本地语义 · r  远端（Tab 切换来源）".into(),
-                "g  存入远端缓存，不进入本地搜索".into(),
-                "i  远端结果或缓存入本地文献库 · I  同时加星".into(),
-                "c  加入或移出精选（不改变搜索范围，不删文献）".into(),
-                "b  编辑文献备注（本地或缓存）· 清空后保存可删除".into(),
-                "左栏：n 新建分组 · e 编辑组名和说明 · d 删除分组（y 确认）".into(),
-                "a  加入或移出分组 · # 未分组 显示无分组的本地文献".into(),
-                Line::from("打开").cyan().bold(),
-                "o  选中附件 · p  PDF · m  MD · 4 附件 n 添加 e 替换 d 删除".into(),
-                "M  根据 PDF 重新生成 MD 并切换（无 PDF 先自动拉取）".into(),
-                "U  逐次恢复上版 · 官方附件删除后文件保留，缺失按 Enter 重建".into(),
-                "P  重新拉取 PDF（缺失直接拉取；已有 PDF 需确认，保留旧版）".into(),
-                "5  全屏设置页（Esc 返回主屏）：Chrome 路径、验证超时、远端来源、抓取目录、浏览器验证".into(),
+                Line::from("导航与搜索").cyan().bold(),
+                "1–4 / Tab / h l  切换面板 · j k / ↑↓ 移动 · PgUp/Dn 翻页".into(),
+                "Home / End 或 G  首尾 · R 刷新 · Esc 返回或取消 · q 退出".into(),
+                "f 或 / 精确 · s 语义 · r 远端（输入时 Tab 换源）".into(),
+                Line::from("1 文献库与分组").cyan().bold(),
+                "Enter 选库 · n 新建 · e 编辑 · d 删除分组（y 确认）".into(),
+                Line::from("2 文献 · 3 详情").cyan().bold(),
+                "本地或缓存：c 星标 · b 备注 · a 分组 · Enter 查看附件".into(),
+                "远端：g 缓存 · 远端或缓存：i 入库 · I 入库并精选".into(),
+                Line::from("4 附件").cyan().bold(),
+                "Enter 打开或重建缺失项 · o 只打开 · p PDF / m MD（2–4）".into(),
+                "n 添加 · e 替换用户附件 · d 解除关联（y 确认，保留文件）".into(),
+                "P 拉取 PDF · D 拉取远端 Markdown（已有时 y 确认）".into(),
+                "M 从 PDF 生成 Markdown（缺 PDF 先拉取）· U 恢复上版".into(),
             ];
             for cmd in &app.commands.custom {
-                lines.push(format!("{}  {}", cmd.key, cmd.label).into());
+                let scope = if cmd.key == 'v' {
+                    "4 附件"
+                } else {
+                    "自定义"
+                };
+                lines.push(format!("{} {} · {scope}", cmd.key, cmd.label).into());
             }
+            lines.push(Line::from("5 设置").cyan().bold());
+            lines.push("Enter 编辑或切换 · R 重读 · Esc 或 1–4 返回".into());
             let area = popup(f, 72, lines.len() as u16 + 4, "快捷键 · ↑↓ 滚动 · Esc 返回");
             paragraph(f, area, lines.into(), scroll);
         }
@@ -243,6 +246,14 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "用户附件删除后不会自动重建；只解除关联，磁盘原文件保留。\ny 确认删除 · 其他键取消"
             };
             f.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), hints);
+        }
+        Some(Overlay::ConfirmReport(_)) => {
+            let area = popup(f, 64, 6, "重新拉取远端 Markdown？");
+            f.render_widget(
+                Paragraph::new("已有远端报告。内容变化时保留旧文件，不改 PDF 和本地生成的 Markdown。\ny 确认重新拉取 · 其他键取消")
+                    .wrap(Wrap { trim: true }),
+                area,
+            );
         }
         Some(Overlay::ConfirmPdf(_)) => {
             let area = popup(f, 68, 6, "重新拉取 PDF？");
@@ -579,7 +590,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                 if let Some(row) = app.current() {
                     if row.files.is_empty() {
                         let hint = if row.location == Location::Remote {
-                            "g 缓存 · i 入本地库"
+                            "在 2 或 3 按 g 缓存 · i 入本地库"
                         } else {
                             "暂无附件 · n 添加用户附件"
                         };
@@ -641,25 +652,49 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             .unwrap_or_default()
     };
     f.render_widget(Line::from(message).yellow(), status);
+    let row = app.current();
+    let attachment_keys;
     let local = match app.focus {
-        Panel::Library => "n 新建组 · e 编辑组 · d 删除组 · Enter 选库",
-        Panel::Files => "n 添加用户附件 · e 替换 · d 删除 · Enter 打开/重建",
-        Panel::Details => "↑↓ 滚动",
-        Panel::Papers => {
-            if app
-                .current()
-                .is_some_and(|r| r.location == Location::Remote)
-            {
-                "g 缓存 · i 入本地库 · I 入库并精选"
-            } else if app.current().is_some_and(|r| r.location == Location::Cache) {
-                "i 入本地库 · I 入库并精选 · b 备注 · c 星标 · P 拉取 PDF · M 重生成 MD"
-            } else if app.current().is_some_and(|r| r.favorite) {
-                "c 移出精选 · a 分组 · b 备注 · P 拉取 PDF · M 重生成 MD"
-            } else {
-                "c 加入精选 · a 分组 · b 备注 · P 拉取 PDF · M 重生成 MD"
-            }
+        Panel::Library if app.shelf < SHELVES.len() => "Enter 选库 · n 新建组",
+        Panel::Library => "Enter 选组 · n 新建 · e 编辑 · d 删除",
+        _ if row.is_none() => "/ 精确 · s 语义 · r 远端",
+        Panel::Files if row.is_some_and(|r| r.location == Location::Remote) => {
+            "2 返回文献列表 · 请先缓存或入库"
         }
+        Panel::Files => {
+            let slot = row.and_then(|r| r.files.get(app.file));
+            let edit = match slot {
+                None => "n 添加附件",
+                Some(s) if s.is_missing() => "Enter 重建 · n 添加",
+                Some(s) if !s.kind.is_official() => "Enter 打开 · n 添加 · e 替换 · d 删除",
+                _ => "Enter 打开 · n 添加 · d 删除",
+            };
+            let viewer = app
+                .commands
+                .custom
+                .iter()
+                .find(|cmd| cmd.key == 'v' && slot.is_some_and(|s| !s.is_missing()))
+                .map(|cmd| format!(" · v {}", cmd.label))
+                .unwrap_or_default();
+            attachment_keys = format!("{edit}{viewer} · P 拉 PDF · D 拉 MD · M 生成 · U 恢复");
+            &attachment_keys
+        }
+        Panel::Papers | Panel::Details => match row.map(|r| r.location) {
+            Some(Location::Remote) => "g 缓存 · i 入库 · I 入库并精选",
+            Some(Location::Cache) => {
+                "Enter 附件 · i 入库 · I 入库并精选 · c 星标 · b 备注 · a 分组"
+            }
+            _ => "Enter 附件 · c 星标 · b 备注 · a 分组 · p PDF · m MD · / 精确 · s 语义 · r 远端",
+        },
     };
-    f.render_widget(Line::from(format!(" {local} · ? 帮助 · q 退出 · Tab 切换 · f 精确 · s 语义 · r 远端 · o 打开 · p PDF · m MD")).cyan(),hints);
+    let mut hint = String::from(" ? 帮助");
+    for item in local.split(" · ") {
+        if display_width(&hint) + 3 + display_width(item) > hints.width as usize {
+            break;
+        }
+        hint.push_str(" · ");
+        hint.push_str(item);
+    }
+    f.render_widget(Line::from(hint).cyan(), hints);
     overlay(f, app);
 }

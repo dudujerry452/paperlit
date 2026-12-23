@@ -157,9 +157,9 @@
 ### FR-ATTACH：附件与官方字段
 
 - **FR-ATTACH-1** 附件分两类：paperlit 官方字段附件与用户导入附件。官方字段有三个：**PDF pull**（远端拉取的 PDF，位于数据目录 `remote/`）、**Markdown pull**（远端拉取的 Markdown 报告，`role=remote-report`）、**Markdown generation**（由 PDF 生成或重新生成的 Markdown，`role=md` 且 `text_quality=regenerated` 或位于数据目录 `text/` 下）。用户导入附件保留原路径，按扩展名登记为 `pdf`/`md`/`figure`/`note`，不进入这些托管目录。
-- **FR-ATTACH-2** 三个官方字段可删除后重建：PDF pull 用 `fetch-pdf`/TUI `P` 或附件面板缺失占位 Enter；Markdown pull 用 `fetch-md <work_id>`/附件面板缺失占位 Enter；Markdown generation 用 `regen-md`/TUI `M` 或附件面板缺失占位 Enter。删除附件只解除 catalog 关联，不删除磁盘文件、其他附件、分组、星标、短备注或文献 ID；重建复用原 work，不新建文献。
+- **FR-ATTACH-2** 三个官方字段可删除后重建：PDF pull 用 `fetch-pdf`/TUI `P` 或附件面板缺失占位 Enter；Markdown pull 用 `fetch-md <work_id>`/附件面板 `D` 或缺失占位 Enter；已有报告时 `D` 后需按 `y`，内容变化保留旧文件；Markdown generation 用 `regen-md`/TUI `M` 或附件面板缺失占位 Enter。删除附件只解除 catalog 关联，不删除磁盘文件、其他附件、分组、星标、短备注或文献 ID；重建复用原 work，不新建文献。
 - **FR-ATTACH-3** Markdown generation 启动时必须已有可用 PDF；若 `pdf` 缺失则先自动执行 PDF 拉取流程，再转换并切换。拉取失败或转换后正文不足时不生成假 Markdown。
-- **FR-ATTACH-4** 用户导入附件可添加、替换、删除；添加/替换只登记本机已有文件路径，不复制、不改写原文件；删除只解除关联，不删除磁盘文件，也不自动重建。官方字段附件不可修改路径/替换，只能删除后重建。
+- **FR-ATTACH-4** 用户导入附件可添加、替换、删除；添加/替换只登记本机已有文件路径，不复制、不改写原文件；删除只解除关联，不删除磁盘文件，也不自动重建。官方字段附件不能手动替换路径，须用对应拉取或生成流程更新。
 - **FR-ATTACH-5** 附件面板始终显示三个官方槽位（缺失时显示缺失占位）和用户附件；局部快捷键 `n` 添加用户附件、`e` 替换选中用户附件、`d` 后按 `y` 确认删除选中附件、`Enter` 打开已有附件或重建选中的缺失官方槽位。附件面板的局部键优先于自定义命令；离开附件面板后其他面板的 `n/e/d` 与自定义命令保持原语义。
 
 ### FR-PROV：来源与资产状态
@@ -250,7 +250,8 @@
 - **FR-TUI-9** 本地文献和远端缓存每篇可保存一条短备注（`meta` 中的 `remark:<work_id>`），在详情顶部显示。按 `b` 编辑，Enter 保存，Esc 取消，空白保存即删除。备注独立于笔记附件、分组、星标、正文版本与检索，缓存转入本地后保留。不自动缓存或入库，不在事件日志中保存备注内容。
 - **FR-TUI-10** 选中本地文献或远端缓存按 `P` 拉取缺失 PDF；已有 PDF 时显示确认弹窗，只有 `y` 才重新拉取。后端在独立进程组运行并可通过 Esc 取消；弹窗等待人工验证期间终端保持响应，完成后刷新当前文献。远端未缓存结果需先 `g`/`i`。未配置或无效真实 Chrome 路径时失败，并提示按 `5` 打开设置页。
 - **FR-TUI-11** 按 `5` 打开独立全屏设置页，与 1–4 主屏切换；`Esc` 或 `1–4` 返回主屏并保留原文献库、选中项和滚动位置。可编辑项：`chrome_path`、`browser_timeout`（0–86400 秒）、`remote_source`、`grab_dir`、`allow_browser`；`Enter` 编辑或切换布尔项，`j/k` 选择，`R` 重新读取；显示每项来源（内置默认/Nix 默认/用户/环境变量）、Chrome 路径可用性以及只读的数据目录、数据库、模型目录、浏览器缓存和配置文件路径。
-- **FR-TUI-12** 全局设置只保存在 TOML，不写入 `catalog.db`。Nix 管理的系统默认文件 `/etc/paperlit/config.toml` 只读，用户文件 `$XDG_CONFIG_HOME/paperlit/config.toml` 可写；优先级为环境变量 > 用户文件 > 系统默认 > 内置默认。TUI 写入只改用户文件，保留注释和自定义命令，未知键由解析报错；用户文件是符号链接时拒绝覆盖并提示由 Nix 管理系统层。
+- **FR-TUI-12** 全局设置只保存在 TOML，不写入 `catalog.db`。Home Manager 管理只读的 `$XDG_CONFIG_HOME/paperlit/config.toml`，同目录 `settings.toml` 为用户覆盖层。优先级为环境变量 > settings.toml > config.toml > 内置默认。设置页和 `remote --default` 只写 settings.toml，保留注释和自定义命令，未知键由解析报错；用户文件是符号链接时拒绝覆盖。
+- **FR-TUI-13** 底栏按焦点与文献状态显示局部操作，帮助按面板分区。`c/b/a` 以及远端结果的 `g/i/I`、缓存的 `i/I` 仅在 2 文献和 3 详情生效；`p/m` 在 2–4 打开 PDF/当前 Markdown；`o` 只打开选中附件，`v` 是 Home Manager 配置的 Vim 命令，两者与 `P/D/M/U`（拉 PDF、拉远端 Markdown、从 PDF 生成、恢复上版）仅在 4 附件生效。
 
 ### FR-CLI：命令行与机器接口
 
@@ -476,8 +477,8 @@ $XDG_DATA_HOME/paperlit/       # 运行数据
   cache/
   logs/
 
-/etc/paperlit/config.toml      # Nix 管理的系统默认设置（只读）
-$XDG_CONFIG_HOME/paperlit/config.toml  # 用户设置与外部命令；TUI 只写这里
+$XDG_CONFIG_HOME/paperlit/config.toml    # Home Manager 管理的默认设置（只读）
+$XDG_CONFIG_HOME/paperlit/settings.toml  # 用户设置与外部命令；TUI 只写这里
 $XDG_CACHE_HOME/paperlit/browser/      # 浏览器会话/真实 Chrome 独立 profile
 /tmp/paperlit-grab/            # grab 默认落盘（可 --dest / PAPERLIT_GRAB_DIR 或 grab_dir）
   <source>/<id>/
@@ -487,7 +488,7 @@ $XDG_CACHE_HOME/paperlit/browser/      # 浏览器会话/真实 Chrome 独立 pr
 ```
 
 - 语料根 `PAPERLIT_ROOT`，默认取数据目录下的 `library/`；数据目录 `PAPERLIT_DATA`；模型目录 `PAPERLIT_MODEL_DIR`。
-- 设置文件与数据库分开：Nix 默认 `/etc/paperlit/config.toml`（可用 `PAPERLIT_SYSTEM_CONFIG` 覆盖），用户文件 `$XDG_CONFIG_HOME/paperlit/config.toml`。环境变量 `PAPERLIT_CHROME_PATH`、`PAPERLIT_BROWSER_TIMEOUT`、`PAPERLIT_GRAB_DIR`、`PAPERLIT_NO_BROWSER`、`PAPERLIT_REMOTE_SOURCE` 覆盖对应设置。
+- 设置文件与数据库分开：Nix 默认 `$XDG_CONFIG_HOME/paperlit/config.toml`（可用 `PAPERLIT_SYSTEM_CONFIG` 覆盖路径），用户文件 `$XDG_CONFIG_HOME/paperlit/settings.toml`。环境变量 `PAPERLIT_CHROME_PATH`、`PAPERLIT_BROWSER_TIMEOUT`、`PAPERLIT_GRAB_DIR`、`PAPERLIT_NO_BROWSER`、`PAPERLIT_REMOTE_SOURCE` 覆盖对应设置。
 - v1 默认不往语料目录写派生文件；`--write-md` 才写。
 - catalog 不放进 `~/papers` 的 git 仓库。
 

@@ -337,7 +337,7 @@ impl Row {
             .iter()
             .any(|f| f.role == "md" && f.text_quality.as_deref() == Some("regenerated"))
         {
-            parts.push("MD: 重新生成版 · U 恢复上版".into());
+            parts.push("MD: 重新生成版 · 4 → U 恢复上版".into());
         }
         if matches!(w.status.as_str(), "curated" | "remote-cache")
             && !w.files.iter().any(|f| f.role == "pdf")

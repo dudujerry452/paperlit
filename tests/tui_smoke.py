@@ -46,7 +46,7 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def run(root, url):
-    exe = Path(__file__).resolve().parents[1] / 'bin/paperlit'
+    exe = os.environ.get('PAPERLIT_TEST_BIN') or Path(__file__).resolve().parents[1] / 'bin/paperlit'
     env = dict(os.environ, PAPERLIT_DATA=str(root), XDG_CONFIG_HOME=str(root),
                PAPERLIT_CNKI_PYTHON=str(root/'cnki'),
                ALPHAXIV_WEB_URL=url, ALPHAXIV_API_URL=url, PAPERLIT_CURL='false',
@@ -73,7 +73,7 @@ def run(root, url):
     cfg.parent.mkdir()
     defaults = root/'hm-defaults'
     hm_text = ('browser_timeout = 77\npdf=["xdg-open","{path}"]\n'
-               '[[custom]]\nkey="x"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
+               '[[custom]]\nkey="v"\nlabel="Log"\nargs=["open", "{id}", "{title}", "{path}"]\n')
     defaults.write_text(hm_text)
     hm = cfg.with_name('config.toml')
     hm.symlink_to(defaults)
@@ -167,7 +167,9 @@ for _ in range(200):
         expect('备注: 另一个终端', 'R')
         expect('备注: 复核第3页', 'b', 'DC', '复核第3页', 'Enter')
         # P asks before replacing an existing PDF; cancelling leaves it intact.
-        expect('重新拉取 PDF？', 'P')
+        # P/M/U/D are inert in the work panels. c/b/a are inert in Files.
+        expect('重新拉取 PDF？', 'P', '3', 'D', 'M', 'U', '4', 'c', 'b', 'a', 'P')
+        assert db.execute("SELECT tag FROM tags").fetchall() == [('unrelated',)]
         tmux('send-keys', 'n')
         wait_for(lambda: '重新拉取 PDF？' not in tmux('capture-pane', '-p'))
         expect('错误 · 该文献没有远端来源', 'P', 'y')
@@ -226,7 +228,7 @@ for _ in range(200):
         expect('精确 · test1', 'test1', 'Enter')
         expect('已加入精选', 'c')
         expect('已移出精选', 'c')
-        expect('已执行 open', 'x')
+        expect('已执行 open', 'v', '4', 'v')
         expect('keyword,embedding', 'r')
         expect('正在搜索', 'stall', 'Enter')
         assert all(event.wait(2) for event in Fixture.pending.values())
@@ -249,7 +251,7 @@ for _ in range(200):
         screen = expect('已存入远端缓存', 'g')
         assert 'remote-cache' in screen and '未入库' not in screen, screen
         expect('备注: 待读', 'b', '待读', 'Enter')
-        expect('已执行 open', 'Enter')
+        expect('已执行 open', 'Enter', 'Enter')
         wait_for(lambda: len((root/'log').read_text().splitlines()) == 6)
         log = (root/'log').read_text().splitlines()
         report = root/'remote/alphaxiv/2401.12345.md'
@@ -317,18 +319,18 @@ for _ in range(200):
         assert all(Path(p).is_file() for p, in db.execute('SELECT path FROM files'))
         expect('1/4', '1', 'k', 'Enter')
         expect('精确 · test1', 'f', 'test1', 'Enter')
-        assert '备注: 复核第3页' in expect('已根据 PDF 重新生成 MD', 'M')
+        assert '备注: 复核第3页' in expect('已根据 PDF 重新生成 MD', '4', 'M')
         generated = Path(db.execute("SELECT path FROM files WHERE text_quality='regenerated'").fetchone()[0])
         assert 'new full text' in generated.read_text() and paths[1].read_text() == 'fixture'
         expect('已执行 open', 'm')
         wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(generated))
         assert '备注: 复核第3页' in expect('已恢复上个版本', 'U')
-        assert '备注: ' not in expect('已清除备注', 'b', 'DC', 'Enter')
+        assert '备注: ' not in expect('已清除备注', '3', 'b', 'DC', 'Enter')
         assert db.execute("SELECT key,value FROM meta WHERE key LIKE 'remark:%'").fetchall() == [('remark:' + cached, '待读')]
         expect('已执行 open', 'm')
         wait_for(lambda: (root/'log').read_text().splitlines()[-1] == str(paths[1]))
         assert generated.is_file()
-        expect('没有可恢复的上个版本', 'U')
+        expect('没有可恢复的上个版本', '4', 'U')
 
         # Attachment panel: official slots are fixed, user attachments are CRUD
         # only, and deleting never removes the file on disk.
@@ -358,7 +360,14 @@ for _ in range(200):
         # Enter on the missing placeholder re-fetches it without a new work.
         expect('精确 · Fixture search result', 'Escape', 'f', 'Fixture search result', 'Enter')
         cached_work = cached
-        expect('Markdown pull', '4')
+        before = Fixture.lookups.copy()
+        expect('D 拉 MD', 'D', '3', 'D', '4')
+        expect('重新拉取远端 Markdown？', 'Home', 'D')
+        expect('D 拉 MD', 'n')
+        assert Fixture.lookups == before
+        expect('重新拉取远端 Markdown？', 'D')
+        expect('已重新拉取 Markdown pull', 'y')
+        assert len(Fixture.lookups) == len(before) + 1
         expect('官方附件，不能修改', 'e')
         report_before = db.execute("SELECT count(*) FROM files WHERE work_id=? AND role='remote-report'", (cached_work,)).fetchone()[0]
         assert report_before == 1
@@ -366,6 +375,10 @@ for _ in range(200):
         screen = expect('已删除附件 · Markdown pull', 'y')
         assert '可按 Enter 重建' in screen, screen
         assert db.execute("SELECT count(*) FROM files WHERE work_id=? AND role='remote-report'", (cached_work,)).fetchone()[0] == 0
+        expect('没有对应附件', 'o')
+        expect('已重新拉取 Markdown pull', 'D')
+        expect('删除附件？', 'd')
+        expect('已删除附件 · Markdown pull', 'y')
         screen = expect('已重新拉取 Markdown pull', 'Enter')
         assert db.execute("SELECT count(*) FROM files WHERE work_id=? AND role='remote-report'", (cached_work,)).fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM works WHERE work_id=?", (cached_work,)).fetchone()[0] == 1

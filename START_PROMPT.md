@@ -99,11 +99,12 @@
 ## PDF 重新拉取与人工验证
 
 - 共享浏览器层在 `scripts/browser_guard.py`，通用 PDF 适配器在 `scripts/pdf_fetch.py`；来源适配器只决定候选 URL 与允许范围，验证逻辑不散落到各来源。
-- `fetch-pdf` 与终端 `P` 写 catalog：默认不覆盖已有 PDF，`--force`/确认后另存，保留旧 PDF、报告与 MD 版本；相同字节不新增版本。
-- Cloudflare/登录验证使用设置页配置的真实 Chrome（Patchright 驱动），人工完成后继续；未配置/无效 Chrome 路径时失败并提示按 `5` 设置；无图形环境必须明确报错。真实 Chrome 使用限定来源/域名的独立 profile，不存密码；CNKI 继续使用内置 Chromium。Patchright 1.64.4 以固定 URL+SHA-256 的 wheel 装进 flake devShell、`#cnki` 和 NixOS paperlit Python 环境；不修改 flake.lock，不加入系统 Chrome。设置与数据库分开，分 Nix 系统默认 `/etc/paperlit/config.toml` 和用户层 `$XDG_CONFIG_HOME/paperlit/config.toml`，TUI 只写用户层。测试不能访问真实库或真实出版社。
+- `fetch-pdf` 与终端 `4` → `P` 写 catalog：默认不覆盖已有 PDF，`--force`/确认后另存，保留旧 PDF、报告与 MD 版本；相同字节不新增版本。
+- Cloudflare/登录验证使用设置页配置的真实 Chrome（Patchright 驱动），人工完成后继续；未配置/无效 Chrome 路径时失败并提示按 `5` 设置；无图形环境必须明确报错。真实 Chrome 使用限定来源/域名的独立 profile，不存密码；CNKI 继续使用内置 Chromium。Patchright 1.64.4 以固定 URL+SHA-256 的 wheel 装进 flake devShell、`#cnki` 和 NixOS paperlit Python 环境；不修改 flake.lock，不加入系统 Chrome。设置与数据库分开，Home Manager 管理只读 `$XDG_CONFIG_HOME/paperlit/config.toml`，用户在同目录 `settings.toml` 覆盖，设置页及 `remote --default` 只写后者。测试不能访问真实库或真实出版社。
 
 ## 文献短备注
 
+- `2/3` 管理文献（`c/b/a`、远端 `g/i/I`、缓存 `i/I`），`2–4` 用 `p/m` 打开。`4` 用 `P/D` 拉 PDF/远端 Markdown（已有需 `y`），`M/U` 生成/恢复，`o` 只打开，`v` 是 Home Manager 配置的 Vim 命令。
 - TUI 的 `b` 编辑 `meta` 中的 `remark:<work_id>`，不能写到 Markdown 笔记或搜索片段（`Row.note`）。多终端同时编辑时，不覆盖另一个终端已保存的修改。
 - 上面的终端测试也检查中文编辑、取消与删除、缓存转入本地、正文版本切换及并发修改。
 
@@ -111,4 +112,4 @@
 
 - 官方字段附件只有三个：PDF pull（远端 PDF）、Markdown pull（远端 Markdown 报告）、Markdown generation（PDF 生成的 MD）。删除只删 catalog 关联，磁盘文件和其他元数据保留；可在 `4 附件` 面板选缺失槽按 `Enter` 重建，或使用 `fetch-pdf`/`fetch-md`/`regen-md`。
 - Markdown generation 需要 PDF；若当前没有可用 PDF，`regen-md`/`M` 先自动拉取 PDF 再生成，失败不得伪造 MD。
-- 其他附件是用户导入附件：`4 附件` 面板局部 `n` 添加本机路径、`e` 替换、`d` 后 `y` 删除、`Enter` 打开；只登记路径，不改写/删除原文件，删除后不自动重建。官方附件不可替换，只能删除后重建。附件面板局部键优先于自定义命令；分组 `n/e/d` 仍仅在左栏生效。
+- 其他附件是用户导入附件：`4 附件` 面板局部 `n` 添加本机路径、`e` 替换、`d` 后 `y` 删除、`Enter` 打开；只登记路径，不改写/删除原文件，删除后不自动重建。官方附件不可用 `e` 替换，可直接拉取或生成。附件面板局部键优先于自定义命令；分组 `n/e/d` 仍仅在左栏生效。
