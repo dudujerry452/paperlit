@@ -636,7 +636,7 @@ impl App {
         if key == 'e' {
             ensure!(
                 slot.kind == crate::attachments::AttachmentKind::User,
-                "{} 是官方附件，不能修改；只能删除后重建",
+                "{} 是官方附件，不能修改；请用拉取或生成操作",
                 slot.kind.label()
             );
             self.overlay = Some(Overlay::ReplacePath(
@@ -886,7 +886,7 @@ impl App {
                                 }
                                 let name =
                                     saved.path.file_name().unwrap_or_default().to_string_lossy();
-                                self.status = format!("已添加用户附件 · {name}");
+                                self.status = format!("已添加用户附件 · {name} · 已复制");
                                 return Ok(());
                             }
                             Err(err) => self.status = format!("错误 · {err:#}"),
@@ -940,7 +940,8 @@ impl App {
                                 }
                                 let name =
                                     saved.path.file_name().unwrap_or_default().to_string_lossy();
-                                self.status = format!("已替换用户附件 · {name}");
+                                self.status =
+                                    format!("已替换用户附件 · {name} · 已复制，旧文件保留");
                                 return Ok(());
                             }
                             Err(err) => self.status = format!("错误 · {err:#}"),

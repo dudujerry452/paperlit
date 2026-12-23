@@ -208,7 +208,7 @@ fn overlay(f: &mut Frame, app: &mut App) {
             ]);
             f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
             f.render_widget(
-                Paragraph::new("输入本机文件路径（支持 ~），Enter 关联到当前文献 · Esc 取消")
+                Paragraph::new("输入本机路径（支持 ~），Enter 复制到文献库 · Esc 取消")
                     .dark_gray()
                     .wrap(Wrap { trim: true }),
                 hints,
@@ -228,7 +228,7 @@ fn overlay(f: &mut Frame, app: &mut App) {
             ]);
             f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
             f.render_widget(
-                Paragraph::new("输入新的本机路径，Enter 替换关联文件 · Esc 取消")
+                Paragraph::new("Enter 复制新附件并替换关联，旧文件保留 · Esc 取消")
                     .dark_gray()
                     .wrap(Wrap { trim: true }),
                 hints,
