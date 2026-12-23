@@ -73,6 +73,9 @@ fn overlay(f: &mut Frame, app: &mut App) {
                 "f 或 / 精确 · s 语义 · r 远端（输入时 Tab 换源）".into(),
                 Line::from("1 文献库与分组").cyan().bold(),
                 "Enter 选库 · n 新建 · e 编辑 · d 删除分组（y 确认）".into(),
+                Line::from("2 文献：n 新建 · e 编辑本地 · d 归档本地或缓存")
+                    .cyan()
+                    .bold(),
                 Line::from("2 文献 · 3 详情").cyan().bold(),
                 "本地或缓存：c 星标 · b 备注 · a 分组 · Enter 查看附件".into(),
                 "远端：g 缓存 · 远端或缓存：i 入库 · I 入库并精选".into(),
@@ -138,6 +141,96 @@ fn overlay(f: &mut Frame, app: &mut App) {
                     .wrap(Wrap { trim: true }),
                 hints,
             );
+        }
+        Some(Overlay::Work(form)) => {
+            let editing = form.original.is_some();
+            let area = popup(
+                f,
+                74,
+                9,
+                if editing {
+                    "编辑文献"
+                } else {
+                    "新建本地文献"
+                },
+            );
+            let [title, authors, year, kind, hint] = Layout::vertical([
+                C::Length(1),
+                C::Length(1),
+                C::Length(1),
+                C::Length(1),
+                C::Min(1),
+            ])
+            .areas(area);
+            for (i, (line, label)) in [(title, "标题*"), (authors, "作者"), (year, "年份")]
+                .into_iter()
+                .enumerate()
+            {
+                let [prefix, field] = Layout::horizontal([C::Length(8), C::Min(1)]).areas(line);
+                let active = form.active == i;
+                let label = Line::from(format!("{label}:"));
+                f.render_widget(if active { label.light_green() } else { label }, prefix);
+                let value = &form.fields[i];
+                if active {
+                    let (left, right) = value.split_at(form.cursor);
+                    let shift = Span::raw(left)
+                        .width()
+                        .saturating_sub(field.width.saturating_sub(1) as usize);
+                    let line = Line::from(vec![
+                        left.into(),
+                        Span::raw("▏").light_green(),
+                        right.into(),
+                    ]);
+                    f.render_widget(Paragraph::new(line).scroll((0, shift as u16)), field);
+                } else {
+                    f.render_widget(Line::from(value.as_str()), field);
+                }
+            }
+            let name = match form.kind {
+                crate::model::Kind::Note => "笔记",
+                crate::model::Kind::Paper => "论文",
+            };
+            let how = if editing {
+                "类型不可更改"
+            } else {
+                "空格切换"
+            };
+            let line = Line::from(format!("类型:   {name}（{how}）"));
+            f.render_widget(
+                if form.active == 3 {
+                    line.light_green()
+                } else {
+                    line
+                },
+                kind,
+            );
+            let tips = "只需标题 · 多位作者用分号隔开 · 年份可留空\nTab 切换 · Del 清空 · Enter 保存 · Esc 取消";
+            f.render_widget(
+                Paragraph::new(tips).wrap(Wrap { trim: true }).dark_gray(),
+                hint,
+            );
+        }
+        Some(Overlay::Archive(work)) => {
+            let title = if work.status == "remote-cache" {
+                "删除远端缓存？"
+            } else {
+                "删除本地文献？"
+            };
+            let area = popup(f, 72, 9, title);
+            let [name, id, hint] =
+                Layout::vertical([C::Length(1), C::Length(1), C::Min(1)]).areas(area);
+            f.render_widget(Line::from(work.title.as_str()).bold(), name);
+            f.render_widget(
+                Line::from(format!("{} · {} 个附件", work.work_id, work.files.len())).cyan(),
+                id,
+            );
+            let warning = if work.origin.starts_with("remote:") {
+                "归档后无法直接恢复或再次缓存同一来源的条目。"
+            } else {
+                "归档后无法在界面中直接恢复。"
+            };
+            let text = format!("从列表和检索中隐藏，保留文件、备注、星标和分组关系。\n{warning}\ny 确认归档 · 其他键取消");
+            f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), hint);
         }
         Some(Overlay::Group(form)) => {
             let title = if form.index.is_some() {
@@ -548,7 +641,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                     } else if app.shelf == UNGROUPED {
                         "暂无未分组的本地文献"
                     } else {
-                        "暂无文献 · / 本地搜索 · r 远端搜索"
+                        "暂无文献 · 2 文献按 n 新建 · / 本地搜索 · r 远端搜索"
                     };
                     f.render_widget(Paragraph::new(hint).wrap(Wrap { trim: true }), inner);
                     continue;
@@ -657,6 +750,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     let local = match app.focus {
         Panel::Library if app.shelf < SHELVES.len() => "Enter 选库 · n 新建组",
         Panel::Library => "Enter 选组 · n 新建 · e 编辑 · d 删除",
+        Panel::Papers if row.is_none() => "n 新建文献 · / 精确 · s 语义 · r 远端",
         _ if row.is_none() => "/ 精确 · s 语义 · r 远端",
         Panel::Files if row.is_some_and(|r| r.location == Location::Remote) => {
             "2 返回文献列表 · 请先缓存或入库"
@@ -678,6 +772,12 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
                 .unwrap_or_default();
             attachment_keys = format!("{edit}{viewer} · P 拉 PDF · D 拉 MD · M 生成 · U 恢复");
             &attachment_keys
+        }
+        Panel::Papers if row.is_some_and(|r| r.location == Location::Local) => {
+            "n 新建 · e 编辑 · d 删除 · Enter 附件 · c 星标 · b 备注 · a 分组 · p PDF · m MD"
+        }
+        Panel::Papers if row.is_some_and(|r| r.location == Location::Cache) => {
+            "n 新建 · d 删除缓存 · i 入库 · I 入库并精选 · Enter 附件 · c 星标 · b 备注 · a 分组"
         }
         Panel::Papers | Panel::Details => match row.map(|r| r.location) {
             Some(Location::Remote) => "g 缓存 · i 入库 · I 入库并精选",

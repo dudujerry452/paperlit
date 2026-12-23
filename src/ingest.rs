@@ -333,6 +333,7 @@ impl DraftWork {
 struct Existing {
     path_work: HashMap<String, (String, String)>, // path -> (work_id, sha)
     work_ids: HashSet<String>,
+    archived: HashSet<String>,
     dois: HashMap<String, String>,
     arxivs: HashMap<String, String>,
 }
@@ -350,23 +351,24 @@ fn load_existing(conn: Option<&Connection>) -> Result<Existing> {
     })?;
     for row in rows {
         let (path, work_id, sha) = row?;
-        ex.path_work.insert(path.clone(), (work_id.clone(), sha));
-        ex.work_ids.insert(work_id);
+        ex.path_work.insert(path, (work_id, sha));
     }
-    let mut stmt = conn.prepare(
-        "SELECT work_id, doi_norm, arxiv_norm FROM works
-         WHERE (doi_norm IS NOT NULL AND doi_norm <> '')
-            OR (arxiv_norm IS NOT NULL AND arxiv_norm <> '')",
-    )?;
+    // IDs remain reserved even without any files or external identifiers.
+    let mut stmt = conn.prepare("SELECT work_id, doi_norm, arxiv_norm, status FROM works")?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, Option<String>>(1)?,
             r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
         ))
     })?;
     for row in rows {
-        let (work_id, doi, arxiv) = row?;
+        let (work_id, doi, arxiv, status) = row?;
+        ex.work_ids.insert(work_id.clone());
+        if status == "archived" {
+            ex.archived.insert(work_id.clone());
+        }
         if let Some(doi) = doi {
             ex.dois.insert(doi, work_id.clone());
         }
@@ -464,6 +466,12 @@ fn build_plan(root: &Path, existing: &Existing) -> Result<Plan> {
             used.insert(id);
         }
     }
+    drafts.retain(|draft| {
+        !draft
+            .work_id
+            .as_ref()
+            .is_some_and(|id| existing.archived.contains(id))
+    });
     for draft in &mut drafts {
         if draft.work_id.is_none() {
             draft.finalize_id(&mut used);
@@ -782,11 +790,16 @@ pub fn ingest(cfg: &Config, opts: &IngestOptions) -> Result<IngestReport> {
 
     for d in &drafts {
         let work_id = d.work_id.clone().expect("finalized work id");
-        let existed: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM works WHERE work_id = ?1)",
+        let (existed, manual): (bool, bool) = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM works WHERE work_id=?1 AND status<>'archived'),
+                    EXISTS(SELECT 1 FROM meta WHERE key='manual-metadata:' || ?1)",
             params![work_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        anyhow::ensure!(
+            existed == existing.work_ids.contains(&work_id),
+            "work {work_id} changed during ingest; retry the scan"
+        );
         let mut doi = d.doi.clone();
         let mut doi_norm = doi.as_deref().map(text::normalize_doi);
         if let Some(n) = &doi_norm {
@@ -834,7 +847,9 @@ pub fn ingest(cfg: &Config, opts: &IngestOptions) -> Result<IngestReport> {
             )?;
         } else {
             tx.execute(
-                "UPDATE works SET title=?2, title_norm=?3, year=?4, venue=?5, doi=?6,
+                "UPDATE works SET title=CASE WHEN ?11 THEN title ELSE ?2 END,
+                    title_norm=CASE WHEN ?11 THEN title_norm ELSE ?3 END,
+                    year=CASE WHEN ?11 THEN year ELSE ?4 END, venue=?5, doi=?6,
                     doi_norm=?7, arxiv_id=?8, arxiv_norm=?9, updated_at=?10
                  WHERE work_id=?1",
                 params![
@@ -848,6 +863,7 @@ pub fn ingest(cfg: &Config, opts: &IngestOptions) -> Result<IngestReport> {
                     arxiv,
                     arxiv_norm,
                     ts,
+                    manual,
                 ],
             )?;
         }
@@ -858,14 +874,15 @@ pub fn ingest(cfg: &Config, opts: &IngestOptions) -> Result<IngestReport> {
             arxiv_owner.insert(n, work_id.clone());
         }
 
-        tx.execute("DELETE FROM authors WHERE work_id = ?1", params![work_id])?;
-        for (i, author) in d.authors.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO authors(work_id, position, name, name_norm) VALUES (?1, ?2, ?3, ?4)",
-                params![work_id, i as i64, author, normalize(author)],
-            )?;
+        if !manual {
+            tx.execute("DELETE FROM authors WHERE work_id = ?1", params![work_id])?;
+            for (i, author) in d.authors.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO authors(work_id, position, name, name_norm) VALUES (?1, ?2, ?3, ?4)",
+                    params![work_id, i as i64, author, normalize(author)],
+                )?;
+            }
         }
-
         for (alias, kind) in d.all_aliases(&work_id) {
             let alias_norm = normalize(&alias);
             if alias_norm.is_empty() {

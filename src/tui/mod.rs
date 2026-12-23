@@ -3,6 +3,7 @@
 mod commands;
 mod data;
 mod view;
+mod works;
 
 use crate::{
     attachments::AttachmentKind,
@@ -74,6 +75,30 @@ impl SettingKey {
     }
 }
 
+// All single-line editors use byte offsets at Unicode character boundaries.
+fn edit_line(value: &mut String, cursor: &mut usize, key: Key) {
+    match key {
+        Key::Char(c) if !c.is_control() => {
+            value.insert(*cursor, c);
+            *cursor += c.len_utf8();
+        }
+        Key::Left | Key::Backspace if *cursor > 0 => {
+            *cursor = value.floor_char_boundary(*cursor - 1);
+            if key == Key::Backspace {
+                value.remove(*cursor);
+            }
+        }
+        Key::Right if *cursor < value.len() => *cursor = value.ceil_char_boundary(*cursor + 1),
+        Key::Home => *cursor = 0,
+        Key::End => *cursor = value.len(),
+        Key::Delete => {
+            value.clear();
+            *cursor = 0;
+        }
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 struct GroupForm {
     index: Option<usize>,
@@ -87,6 +112,8 @@ enum Overlay {
     Input(Search, String),
     Membership(usize),
     Group(GroupForm),
+    Work(Box<works::Form>),
+    Archive(Box<crate::model::Work>),
     DeleteGroup(usize),
     Remark(String, usize),
     ConfirmPdf(String),
@@ -578,6 +605,23 @@ impl App {
         Ok(())
     }
 
+    fn work_dialog(&mut self, key: char) -> Result<()> {
+        ensure!(self.job.is_none(), "任务进行中");
+        let form = if key == 'n' {
+            works::Form::new(None)?
+        } else {
+            let row = self.current().context("请先选择一篇文献")?;
+            let work = works::selected(&self.cfg, row)?;
+            if key == 'd' {
+                self.overlay = Some(Overlay::Archive(Box::new(work)));
+                return Ok(());
+            }
+            works::Form::new(Some(work))?
+        };
+        self.overlay = Some(Overlay::Work(Box::new(form)));
+        Ok(())
+    }
+
     fn group_dialog(&mut self, key: char) -> Result<()> {
         ensure!(self.job.is_none(), "任务进行中");
         self.overlay = Some(if key == 'n' {
@@ -744,25 +788,6 @@ impl App {
             }
             Overlay::Remark(mut draft, mut cursor) => {
                 match key {
-                    Key::Char(c) if !c.is_control() => {
-                        draft.insert(cursor, c);
-                        cursor += c.len_utf8();
-                    }
-                    Key::Left | Key::Backspace if cursor > 0 => {
-                        cursor = draft.floor_char_boundary(cursor - 1);
-                        if key == Key::Backspace {
-                            draft.remove(cursor);
-                        }
-                    }
-                    Key::Right if cursor < draft.len() => {
-                        cursor = draft.ceil_char_boundary(cursor + 1)
-                    }
-                    Key::Home => cursor = 0,
-                    Key::End => cursor = draft.len(),
-                    Key::Delete => {
-                        draft.clear();
-                        cursor = 0;
-                    }
                     Key::Enter => {
                         let row = &mut self.rows[self.selected];
                         let value = draft.trim();
@@ -780,9 +805,55 @@ impl App {
                             return Ok(());
                         }
                     }
-                    _ => {}
+                    _ => edit_line(&mut draft, &mut cursor, key),
                 }
                 Overlay::Remark(draft, cursor)
+            }
+            Overlay::Work(mut form) => {
+                if key == Key::Enter {
+                    match form.save(&self.cfg) {
+                        Ok(id) => {
+                            let new = form.original.is_none();
+                            if new || self.results.is_some() {
+                                // A new work is ungrouped, not necessarily part of the
+                                // current filter. Search results may now be stale.
+                                self.groups = data::groups(&self.cfg)?;
+                                self.browse(0)?;
+                            } else {
+                                self.refresh()?;
+                            }
+                            if let Some(i) = self.rows.iter().position(|r| r.id == id) {
+                                self.select(i)?;
+                            }
+                            let verb = if new {
+                                "已新建文献"
+                            } else {
+                                "已更新文献"
+                            };
+                            self.status = format!("{verb} · {} · {id}", form.fields[0].trim());
+                            return Ok(());
+                        }
+                        Err(err) => self.status = format!("错误 · {err:#}"),
+                    }
+                } else {
+                    form.input(key);
+                }
+                Overlay::Work(form)
+            }
+            Overlay::Archive(work) => {
+                if key == Key::Char('y') {
+                    works::archive(&self.cfg, &work)?;
+                    let index = self.selected;
+                    self.refresh()?;
+                    self.select(index)?;
+                    let label = if work.status == "remote-cache" {
+                        "远端缓存"
+                    } else {
+                        "文献"
+                    };
+                    self.status = format!("已归档{label} · {} · 文件保留", work.title);
+                }
+                return Ok(());
             }
             Overlay::Group(mut form) => {
                 let value = if form.editing_description {
@@ -812,25 +883,6 @@ impl App {
             }
             Overlay::Setting(setting_key, mut draft, mut cursor) => {
                 match key {
-                    Key::Char(c) if !c.is_control() => {
-                        draft.insert(cursor, c);
-                        cursor += c.len_utf8();
-                    }
-                    Key::Left | Key::Backspace if cursor > 0 => {
-                        cursor = draft.floor_char_boundary(cursor - 1);
-                        if key == Key::Backspace {
-                            draft.remove(cursor);
-                        }
-                    }
-                    Key::Right if cursor < draft.len() => {
-                        cursor = draft.ceil_char_boundary(cursor + 1);
-                    }
-                    Key::Home => cursor = 0,
-                    Key::End => cursor = draft.len(),
-                    Key::Delete => {
-                        draft.clear();
-                        cursor = 0;
-                    }
                     Key::Enter => match self.save_setting_draft(setting_key, &draft) {
                         Ok(()) => {
                             self.status = format!("已保存设置 · {}", setting_key.label());
@@ -838,31 +890,12 @@ impl App {
                         }
                         Err(err) => self.status = format!("错误 · {err:#}"),
                     },
-                    _ => {}
+                    _ => edit_line(&mut draft, &mut cursor, key),
                 }
                 Overlay::Setting(setting_key, draft, cursor)
             }
             Overlay::AttachPath(mut draft, mut cursor) => {
                 match key {
-                    Key::Char(c) if !c.is_control() => {
-                        draft.insert(cursor, c);
-                        cursor += c.len_utf8();
-                    }
-                    Key::Left | Key::Backspace if cursor > 0 => {
-                        cursor = draft.floor_char_boundary(cursor - 1);
-                        if key == Key::Backspace {
-                            draft.remove(cursor);
-                        }
-                    }
-                    Key::Right if cursor < draft.len() => {
-                        cursor = draft.ceil_char_boundary(cursor + 1);
-                    }
-                    Key::Home => cursor = 0,
-                    Key::End => cursor = draft.len(),
-                    Key::Delete => {
-                        draft.clear();
-                        cursor = 0;
-                    }
                     Key::Enter => {
                         let id = match self.current() {
                             Some(row) => row.id.clone(),
@@ -892,31 +925,12 @@ impl App {
                             Err(err) => self.status = format!("错误 · {err:#}"),
                         }
                     }
-                    _ => {}
+                    _ => edit_line(&mut draft, &mut cursor, key),
                 }
                 Overlay::AttachPath(draft, cursor)
             }
             Overlay::ReplacePath(file_id, label, mut draft, mut cursor) => {
                 match key {
-                    Key::Char(c) if !c.is_control() => {
-                        draft.insert(cursor, c);
-                        cursor += c.len_utf8();
-                    }
-                    Key::Left | Key::Backspace if cursor > 0 => {
-                        cursor = draft.floor_char_boundary(cursor - 1);
-                        if key == Key::Backspace {
-                            draft.remove(cursor);
-                        }
-                    }
-                    Key::Right if cursor < draft.len() => {
-                        cursor = draft.ceil_char_boundary(cursor + 1);
-                    }
-                    Key::Home => cursor = 0,
-                    Key::End => cursor = draft.len(),
-                    Key::Delete => {
-                        draft.clear();
-                        cursor = 0;
-                    }
                     Key::Enter => {
                         let id = match self.current() {
                             Some(row) => row.id.clone(),
@@ -947,7 +961,7 @@ impl App {
                             Err(err) => self.status = format!("错误 · {err:#}"),
                         }
                     }
-                    _ => {}
+                    _ => edit_line(&mut draft, &mut cursor, key),
                 }
                 Overlay::ReplacePath(file_id, label, draft, cursor)
             }
@@ -1112,6 +1126,9 @@ impl App {
                     _ => Search::Find,
                 };
                 self.overlay = Some(Overlay::Input(mode, String::new()));
+            }
+            Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Papers => {
+                self.work_dialog(c)?
             }
             Key::Char(c @ ('n' | 'e' | 'd')) if self.focus == Panel::Library => {
                 self.group_dialog(c)?

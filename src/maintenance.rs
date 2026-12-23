@@ -680,7 +680,12 @@ pub fn link(cfg: &Config, work_id: &str, opts: &LinkOptions) -> Result<Work> {
     load_work(&conn, work_id)?.ok_or_else(|| not_found(format!("work {work_id} disappeared")))
 }
 
-fn insert_alias(conn: &rusqlite::Connection, work_id: &str, alias: &str, kind: &str) -> Result<()> {
+pub(crate) fn insert_alias(
+    conn: &rusqlite::Connection,
+    work_id: &str,
+    alias: &str,
+    kind: &str,
+) -> Result<()> {
     let norm = text::normalize(alias);
     if norm.is_empty() {
         return Ok(());

@@ -222,7 +222,7 @@ pub(super) fn browse(cfg: &Config, shelf: usize, groups: &[GroupSummary]) -> Res
         FAVORITES => ("status != ?1", "archived"),
         CACHE => ("status = ?1", "remote-cache"),
         i => (
-            "work_id IN (SELECT work_id FROM work_groups WHERE group_id=?1)",
+            "status <> 'archived' AND work_id IN (SELECT work_id FROM work_groups WHERE group_id=?1)",
             groups[i - SHELVES.len()].group_id.as_str(),
         ),
     };
@@ -339,7 +339,8 @@ impl Row {
         {
             parts.push("MD: 重新生成版 · 4 → U 恢复上版".into());
         }
-        if matches!(w.status.as_str(), "curated" | "remote-cache")
+        if w.kind == crate::model::Kind::Paper
+            && matches!(w.status.as_str(), "curated" | "remote-cache")
             && !w.files.iter().any(|f| f.role == "pdf")
         {
             let label = match remote::pdf_failure(&conn, &self.id)? {

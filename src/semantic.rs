@@ -511,9 +511,10 @@ pub fn coverage(conn: &Connection) -> Result<f64> {
     if works_total == 0 {
         return Ok(0.0);
     }
-    let indexed: i64 = conn.query_row("SELECT count(DISTINCT work_id) FROM chunks", [], |r| {
-        r.get(0)
-    })?;
+    let indexed: i64 = conn.query_row(
+        "SELECT count(DISTINCT c.work_id) FROM chunks c JOIN works w ON w.work_id=c.work_id WHERE w.status='curated'",
+        [], |r| r.get(0),
+    )?;
     Ok(indexed as f64 / works_total as f64)
 }
 
@@ -626,20 +627,17 @@ fn truncate(s: &str, max_chars: usize) -> String {
 
 /// Read semantic index summary for `stats` / `doctor`.
 pub fn summary(conn: &Connection) -> Result<SemanticStats> {
-    let chunks: i64 = conn.query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))?;
-    let works_indexed: i64 =
-        conn.query_row("SELECT count(DISTINCT work_id) FROM chunks", [], |r| {
-            r.get(0)
-        })?;
+    let (chunks, works_indexed, files_indexed): (i64, i64, i64) = conn.query_row(
+        "SELECT count(*), count(DISTINCT c.work_id), count(DISTINCT c.file_id)
+         FROM chunks c JOIN works w ON w.work_id=c.work_id WHERE w.status='curated'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     let works_total: i64 = conn.query_row(
         "SELECT count(*) FROM works WHERE status='curated'",
         [],
         |r| r.get(0),
     )?;
-    let files_indexed: i64 =
-        conn.query_row("SELECT count(DISTINCT file_id) FROM chunks", [], |r| {
-            r.get(0)
-        })?;
     let meta = index_meta(conn)?;
     Ok(SemanticStats {
         works_indexed,

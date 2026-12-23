@@ -91,7 +91,9 @@ impl Work {
         if self.status == "curated" {
             if self.origin.starts_with("remote:") {
                 "[LOCAL·promoted]".to_string()
-            } else if self.files.iter().all(|f| f.role == "note") {
+            } else if (self.kind == Kind::Note || !self.files.is_empty())
+                && self.files.iter().all(|f| f.role == "note")
+            {
                 "[LOCAL·note]".to_string()
             } else {
                 "[LOCAL·curated]".to_string()
@@ -129,6 +131,8 @@ impl Work {
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
     pub work_id: String,
+    #[serde(skip)]
+    pub kind: Kind,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub year: Option<i64>,
@@ -153,7 +157,9 @@ impl Hit {
         if self.status == "curated" {
             if self.origin.starts_with("remote:") {
                 "[LOCAL·promoted]".to_string()
-            } else if self.roles.iter().all(|r| r == "note") {
+            } else if (self.kind == Kind::Note || !self.roles.is_empty())
+                && self.roles.iter().all(|r| r == "note")
+            {
                 "[LOCAL·note]".to_string()
             } else {
                 "[LOCAL·curated]".to_string()
@@ -179,6 +185,7 @@ impl Hit {
         };
         Self {
             work_id: work.work_id.clone(),
+            kind: work.kind,
             title: work.title.clone(),
             year: work.year,
             authors: work.authors.clone(),

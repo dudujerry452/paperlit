@@ -28,6 +28,8 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if self.path.startswith(('/search/v2/paper/discover/embedding?', '/search/v2/paper/discover/keyword?')):
             body = json.dumps([{'paperId': '2401.12345', 'title': 'Fixture search result'}])
+        elif self.path == '/overview/2401.45678.md':
+            body = '# Temporary cache item\n\nArchive me.'
         elif self.path == '/overview/2401.54321.md':
             body = '# Fresh mountain geometry\n\nShort abstract.'
         elif self.path == '/overview/2401.67890.md':
@@ -93,7 +95,9 @@ print('viewer stderr', file=sys.stderr)
 with (root/'log').open('a') as f:
     print(sys.argv[1], file=f)
 (root/'viewer').write_text(str(os.getpid()))
-for _ in range(200):
+# Stay alive through the full suite, including slow debug builds.
+deadline = time.monotonic() + 90
+while root.is_dir() and time.monotonic() < deadline:
     if (root/'finished').exists():
         (root/'survived').touch()
         break
@@ -125,6 +129,32 @@ for _ in range(200):
     try:
         tmux('new-session', '-d', '-x', '115', '-y', '22', str(exe), 'tui')
         print(expect('Sample Paper'))
+        # No file required. The work panel must not dispatch to groups or files.
+        expect('新建本地文献', '2', 'n')
+        expect('标题不能为空', 'Enter')
+        expect('年份请填写四位数字', '独立笔记', 'Tab', '张三；李四', 'Tab', 'bad', 'Enter')
+        screen = expect('已新建文献 · 独立笔记', 'DC', '2026', 'Enter')
+        assert '暂无附件' in screen and '张三, 李四' in screen, screen
+        note, = db.execute("SELECT work_id FROM works WHERE kind='note' AND year=2026").fetchone()
+        expect('编辑文献', 'e')
+        expect('已更新文献 · 独立小笔记', 'Home', 'Right', 'Right', '小', 'Enter')
+        assert db.execute('SELECT title FROM works WHERE work_id=?', (note,)).fetchone() == ('独立小笔记',)
+        expect('添加用户附件', '4', 'n')
+        expect('已添加用户附件', str(paths[1]), 'Enter')
+        saved = Path(db.execute('SELECT path FROM files WHERE work_id=?', (note,)).fetchone()[0])
+        expect('删除本地文献？', '2', 'd')
+        tmux('send-keys', 'Escape')
+        wait_for(lambda: '删除本地文献？' not in tmux('capture-pane', '-p'))
+        expect('编辑文献', 'e')
+        tmux('send-keys', 'Escape')
+        wait_for(lambda: '编辑文献' not in tmux('capture-pane', '-p'))
+        screen = expect('已归档文献 · 独立小笔记', 'd', 'y')
+        assert '1/1' in screen and saved.is_file() and paths[1].is_file(), screen
+        assert db.execute('SELECT status FROM works WHERE work_id=?', (note,)).fetchone() == ('archived',)
+        expect('论文（空格切换）', 'n', '测试论文', 'Tab', 'Tab', 'Tab', 'Space')
+        expect('已新建文献 · 测试论文', 'Enter')
+        expect('已归档文献 · 测试论文', 'd', 'y')
+
         # The settings screen is separate from the 1-4 panel screen; Nix defaults
         # and user overrides stay in separate TOML layers.
         expect('5 设置', '5')
@@ -246,11 +276,16 @@ for _ in range(200):
         expect('远端 · embedding ·', 'Tab')
         # Wait for completion, not the identical title left over from the first query.
         print(expect('embedding · second', 'second', 'Enter'))
+        expect('远端搜索结果不能直接编辑或删除', 'e')
         expect('请先按 g 缓存或按 i 入库，再写备注', 'b')
+        expect('远端搜索结果不能直接编辑或删除', 'd')
         # g persists a cache row; it does not enter the local shelf or f.
         screen = expect('已存入远端缓存', 'g')
         assert 'remote-cache' in screen and '未入库' not in screen, screen
-        expect('备注: 待读', 'b', '待读', 'Enter')
+        assert 'd 删除缓存' in screen and 'e 编辑' not in screen, screen
+        expect('远端缓存不能编辑', 'e')
+        expect('删除远端缓存？', 'd')
+        expect('备注: 待读', 'n', 'b', '待读', 'Enter')
         expect('已执行 open', 'Enter', 'Enter')
         wait_for(lambda: len((root/'log').read_text().splitlines()) == 6)
         log = (root/'log').read_text().splitlines()
@@ -394,6 +429,21 @@ for _ in range(200):
         assert db.execute("SELECT count(*) FROM works WHERE work_id=?", (cached_work,)).fetchone()[0] == 1
         expect('Sample Paper', 'Escape', 'f', 'test1', 'Enter')
 
+        # A curated provider item is editable; a cache item can only be archived.
+        expect('精确 · Fixture search result', 'f', 'Fixture search result', 'Enter')
+        expect('已更新文献 · Renamed fixture', 'e', 'DC', 'Renamed fixture', 'Enter')
+        assert db.execute('SELECT origin,status FROM works WHERE work_id=?', (cached,)).fetchone() == (origin, 'curated')
+        expect('Temporary cache item', 'r', 'alphaxiv:2401.45678', 'Enter')
+        expect('已存入远端缓存', 'g')
+        expect('d 删除缓存', '1', 'Home', 'j', 'j', 'Enter')
+        expect('远端缓存不能编辑', 'e')
+        expect('删除远端缓存？', 'd')
+        before = Fixture.lookups.copy()
+        screen = expect('已归档远端缓存', 'y')
+        assert '0/0' in screen and Fixture.lookups == before, screen
+        assert db.execute("SELECT status FROM works WHERE source_id='2401.45678'").fetchone() == ('archived',)
+        assert (root/'remote/alphaxiv/2401.45678.md').is_file()
+        expect('Sample Paper', '1', 'Home', 'Enter')
         tmux('resize-window','-x','54','-y','14')
         expect('Sample Paper', 'Escape')
         tmux('send-keys', 'q')

@@ -63,7 +63,8 @@ fn resolve(conn: &Connection, ident: &str) -> Result<GroupSummary> {
     let norm = text::normalize(ident);
     conn.query_row(
         "SELECT g.group_id, g.name, g.description, g.created_at, g.updated_at,
-                (SELECT count(*) FROM work_groups wg WHERE wg.group_id = g.group_id)
+                (SELECT count(*) FROM work_groups wg JOIN works w ON w.work_id=wg.work_id
+                 WHERE wg.group_id=g.group_id AND w.status<>'archived')
          FROM groups g WHERE g.group_id = ?1 OR g.name_norm = ?2
          ORDER BY g.group_id = ?1 DESC LIMIT 1",
         params![ident, norm],
@@ -195,7 +196,8 @@ pub fn list(cfg: &Config) -> Result<Vec<GroupSummary>> {
 pub(crate) fn list_in(conn: &Connection) -> Result<Vec<GroupSummary>> {
     let mut stmt = conn.prepare(
         "SELECT g.group_id, g.name, g.description, g.created_at, g.updated_at,
-                (SELECT count(*) FROM work_groups wg WHERE wg.group_id = g.group_id)
+                (SELECT count(*) FROM work_groups wg JOIN works w ON w.work_id=wg.work_id
+                 WHERE wg.group_id=g.group_id AND w.status<>'archived')
          FROM groups g ORDER BY g.name_norm",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -217,7 +219,7 @@ pub fn show(cfg: &Config, ident: &str) -> Result<GroupDetail> {
     let mut stmt = conn.prepare(
         "SELECT w.work_id, w.title, w.status, w.origin
          FROM work_groups wg JOIN works w ON w.work_id = wg.work_id
-         WHERE wg.group_id = ?1 ORDER BY w.title_norm",
+         WHERE wg.group_id = ?1 AND w.status <> 'archived' ORDER BY w.title_norm",
     )?;
     let works = stmt
         .query_map(params![group.group_id], |r| {
